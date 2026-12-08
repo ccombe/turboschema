@@ -1762,6 +1762,240 @@ function findAutoCalls(
   return { calls, arkErrorChecks };
 }
 
+interface TypiaOpSpec {
+  readonly isFactory: boolean;
+  readonly target: CompileTarget;
+  readonly objectMode: "loose" | "strict";
+  readonly memberProp: "parse" | "is" | "safeParse" | "isParse" | null;
+}
+
+const TYPIA_TOP_OPS: Record<string, TypiaOpSpec> = {
+  assert: { isFactory: false, target: "parser", objectMode: "loose", memberProp: "parse" },
+  is: { isFactory: false, target: "parser", objectMode: "loose", memberProp: "is" },
+  validate: { isFactory: false, target: "parser", objectMode: "loose", memberProp: "safeParse" },
+  assertEquals: { isFactory: false, target: "parser", objectMode: "strict", memberProp: "parse" },
+  equals: { isFactory: false, target: "parser", objectMode: "strict", memberProp: "is" },
+  validateEquals: { isFactory: false, target: "parser", objectMode: "strict", memberProp: "safeParse" },
+  createAssert: { isFactory: true, target: "parser", objectMode: "loose", memberProp: "parse" },
+  createIs: { isFactory: true, target: "parser", objectMode: "loose", memberProp: "is" },
+  createValidate: { isFactory: true, target: "parser", objectMode: "loose", memberProp: "safeParse" },
+  createAssertEquals: { isFactory: true, target: "parser", objectMode: "strict", memberProp: "parse" },
+  createEquals: { isFactory: true, target: "parser", objectMode: "strict", memberProp: "is" },
+  createValidateEquals: { isFactory: true, target: "parser", objectMode: "strict", memberProp: "safeParse" },
+};
+
+const TYPIA_JSON_OPS: Record<string, TypiaOpSpec> = {
+  assertParse: { isFactory: false, target: "json", objectMode: "loose", memberProp: "parse" },
+  isParse: { isFactory: false, target: "json", objectMode: "loose", memberProp: "isParse" },
+  validateParse: { isFactory: false, target: "json", objectMode: "loose", memberProp: "safeParse" },
+  stringify: { isFactory: false, target: "stringify", objectMode: "strict", memberProp: null },
+  createAssertParse: { isFactory: true, target: "json", objectMode: "loose", memberProp: "parse" },
+  createIsParse: { isFactory: true, target: "json", objectMode: "loose", memberProp: "isParse" },
+  createValidateParse: { isFactory: true, target: "json", objectMode: "loose", memberProp: "safeParse" },
+  createStringify: { isFactory: true, target: "stringify", objectMode: "strict", memberProp: null },
+};
+
+const TYPIA_PACKAGE_SPECIFIERS = new Set<string>([
+  "@turboschema/typia",
+  "turboschema/typia",
+]);
+
+interface TypiaImportInfo {
+  readonly namespaces: Set<string>;
+  readonly jsonNamespaces: Set<string>;
+  readonly namedFns: Map<string, TypiaOpSpec>;
+  readonly importDecls: Set<ts.ImportDeclaration>;
+}
+
+interface TypiaCallSite {
+  readonly callNode: ts.CallExpression;
+  readonly spec: TypiaOpSpec;
+  readonly inputNode: ts.Expression | null;
+}
+
+function hasTypiaTrigger(sourceText: string, autoEnabled: boolean): boolean {
+  if (sourceText.includes("@turboschema/typia") || sourceText.includes("turboschema/typia")) {
+    return true;
+  }
+  return autoEnabled && sourceText.includes("typia");
+}
+
+function findTypiaImports(sf: ts.SourceFile, autoEnabled: boolean): TypiaImportInfo {
+  const namespaces = new Set<string>();
+  const jsonNamespaces = new Set<string>();
+  const namedFns = new Map<string, TypiaOpSpec>();
+  const importDecls = new Set<ts.ImportDeclaration>();
+
+  for (const stmt of sf.statements) {
+    if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier)) continue;
+    const spec = stmt.moduleSpecifier.text;
+    const isExplicitPkg = TYPIA_PACKAGE_SPECIFIERS.has(spec);
+    const isNativeTypia = autoEnabled && spec === "typia";
+    if (!isExplicitPkg && !isNativeTypia) continue;
+
+    const clause = stmt.importClause;
+    if (!clause || clause.isTypeOnly) continue;
+    importDecls.add(stmt);
+
+    if (clause.name) {
+      namespaces.add(clause.name.text);
+    }
+    if (clause.namedBindings) {
+      if (ts.isNamespaceImport(clause.namedBindings)) {
+        namespaces.add(clause.namedBindings.name.text);
+      } else if (ts.isNamedImports(clause.namedBindings)) {
+        for (const el of clause.namedBindings.elements) {
+          if (el.isTypeOnly) continue;
+          const importedName = el.propertyName ? el.propertyName.text : el.name.text;
+          if (importedName === "json") {
+            jsonNamespaces.add(el.name.text);
+          } else {
+            const op = TYPIA_TOP_OPS[importedName];
+            if (op) namedFns.set(el.name.text, op);
+          }
+        }
+      }
+    }
+  }
+
+  return { namespaces, jsonNamespaces, namedFns, importDecls };
+}
+
+function matchTypiaCallSpec(
+  expr: ts.Expression,
+  imports: TypiaImportInfo,
+  shadowed: ReadonlySet<string>,
+): TypiaOpSpec | undefined {
+  if (ts.isIdentifier(expr) && !shadowed.has(expr.text)) {
+    return imports.namedFns.get(expr.text);
+  }
+  if (ts.isPropertyAccessExpression(expr)) {
+    if (ts.isIdentifier(expr.expression) && !shadowed.has(expr.expression.text)) {
+      if (imports.namespaces.has(expr.expression.text)) {
+        return TYPIA_TOP_OPS[expr.name.text];
+      }
+      if (imports.jsonNamespaces.has(expr.expression.text)) {
+        return TYPIA_JSON_OPS[expr.name.text];
+      }
+    }
+    if (
+      ts.isPropertyAccessExpression(expr.expression) &&
+      expr.expression.name.text === "json" &&
+      ts.isIdentifier(expr.expression.expression) &&
+      !shadowed.has(expr.expression.expression.text) &&
+      imports.namespaces.has(expr.expression.expression.text)
+    ) {
+      return TYPIA_JSON_OPS[expr.name.text];
+    }
+  }
+  return undefined;
+}
+
+function findTypiaCalls(
+  sf: ts.SourceFile,
+  imports: TypiaImportInfo,
+  excludedSpans: ReadonlyArray<{ start: number; end: number }>,
+): TypiaCallSite[] {
+  if (
+    imports.namespaces.size === 0 &&
+    imports.jsonNamespaces.size === 0 &&
+    imports.namedFns.size === 0
+  ) {
+    return [];
+  }
+
+  const calls: TypiaCallSite[] = [];
+
+  function walk(node: ts.Node, shadowed: ReadonlySet<string>): void {
+    if (isInsideAnySpan(sf, node, excludedSpans)) return;
+
+    if (ts.isCallExpression(node)) {
+      const opSpec = matchTypiaCallSpec(node.expression, imports, shadowed);
+      if (opSpec) {
+        if (opSpec.isFactory) {
+          if (node.arguments.length > 0) {
+            throw new TurboSchemaCompileError(
+              "$",
+              "typia create*() factories with custom arguments (e.g. errorFactory) are not supported",
+              "@turboschema/typia",
+            );
+          }
+          calls.push({ callNode: node, spec: opSpec, inputNode: null });
+          return;
+        }
+        if (node.arguments.length > 1) {
+          throw new TurboSchemaCompileError(
+            "$",
+            "typia calls with custom errorFactory argument are not supported",
+            "@turboschema/typia",
+          );
+        }
+        const arg0 = node.arguments[0];
+        if (arg0 && !ts.isSpreadElement(arg0)) {
+          calls.push({ callNode: node, spec: opSpec, inputNode: arg0 });
+          walk(arg0, shadowed);
+          return;
+        }
+      }
+    }
+
+    let nextShadowed = shadowed;
+    if (
+      ts.isArrowFunction(node) ||
+      ts.isFunctionExpression(node) ||
+      ts.isFunctionDeclaration(node) ||
+      ts.isMethodDeclaration(node) ||
+      ts.isConstructorDeclaration(node) ||
+      ts.isGetAccessorDeclaration(node) ||
+      ts.isSetAccessorDeclaration(node)
+    ) {
+      const added = new Set<string>(shadowed);
+      if (
+        (ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node)) &&
+        node.name &&
+        node.parent !== sf
+      ) {
+        added.add(node.name.text);
+      }
+      for (const param of node.parameters) collectBindingNames(param.name, added);
+      nextShadowed = added;
+    } else if (ts.isBlock(node)) {
+      const added = new Set<string>(shadowed);
+      collectBlockDeclaredNames(node.statements, added);
+      nextShadowed = added;
+    } else if (ts.isCatchClause(node) && node.variableDeclaration) {
+      const added = new Set<string>(shadowed);
+      collectBindingNames(node.variableDeclaration.name, added);
+      nextShadowed = added;
+    } else if (
+      (ts.isForStatement(node) || ts.isForInStatement(node) || ts.isForOfStatement(node)) &&
+      node.initializer &&
+      ts.isVariableDeclarationList(node.initializer)
+    ) {
+      const added = new Set<string>(shadowed);
+      for (const decl of node.initializer.declarations) collectBindingNames(decl.name, added);
+      nextShadowed = added;
+    }
+
+    ts.forEachChild(node, (child) => walk(child, nextShadowed));
+  }
+
+  walk(sf, new Set<string>());
+  return calls;
+}
+
+function indexCallExpressionsBySpan(sf: ts.SourceFile): Map<string, ts.CallExpression> {
+  const map = new Map<string, ts.CallExpression>();
+  function walk(node: ts.Node): void {
+    if (ts.isCallExpression(node)) {
+      map.set(`${node.getStart(sf)}:${node.getEnd()}`, node);
+    }
+    ts.forEachChild(node, walk);
+  }
+  walk(sf);
+  return map;
+}
+
 export async function transformSource(
   sourceText: string,
   filePath: string,
@@ -1772,7 +2006,8 @@ export async function transformSource(
   const onUnsupported: UnsupportedBehavior = options.onUnsupported ?? "fallback";
 
   const frontends = await resolveActiveFrontends(sourceText, options);
-  if (frontends.length === 0) return null;
+  const maybeTypia = hasTypiaTrigger(sourceText, autoEnabled);
+  if (frontends.length === 0 && !maybeTypia) return null;
 
   const packageNames = new Set<string>();
   const schemaSpecifiers = new Set<string>();
@@ -1848,7 +2083,10 @@ export async function transformSource(
   const autoCalls = autoDiscovery.calls;
   const arkErrorChecks = autoDiscovery.arkErrorChecks;
 
-  if (macroCalls.length === 0 && autoCalls.length === 0) return null;
+  const typiaImports = maybeTypia ? findTypiaImports(sf, autoEnabled) : null;
+  const typiaCalls = typiaImports ? findTypiaCalls(sf, typiaImports, macroCallSpans) : [];
+
+  if (macroCalls.length === 0 && autoCalls.length === 0 && typiaCalls.length === 0) return null;
 
   const bindings = indexTopLevelBindings(sf);
   const virtualModuleMap = new Map<string, CompiledVirtualModule>();
@@ -2112,6 +2350,70 @@ export async function transformSource(
     }
   }
 
+  // 3. Typia / @turboschema/typia TypeScript-type calls (always strict fail-fast)
+  if (typiaCalls.length > 0) {
+    const typiaMod = await import("@turboschema/typia/extractor");
+    const { sourceFile: progSf, checker } = typiaMod.createTypiaProgram(
+      sourceText,
+      filePath,
+      options.alias,
+    );
+    const callBySpan = indexCallExpressionsBySpan(progSf);
+    const runtimeSpecifier =
+      options.runtimeSpecifier ?? typiaMod.typiaFrontendMeta.defaultRuntimeSpecifier;
+
+    for (const call of typiaCalls) {
+      const start = call.callNode.getStart(sf);
+      const end = call.callNode.getEnd();
+      const progCall = callBySpan.get(`${start}:${end}`);
+      if (!progCall) {
+        throw new TurboSchemaCompileError(
+          "$",
+          "internal error: could not locate typia call expression in TypeScript program",
+          "@turboschema/typia",
+        );
+      }
+
+      let tsType: ts.Type;
+      const firstTypeArg = progCall.typeArguments?.[0];
+      if (firstTypeArg) {
+        tsType = checker.getTypeFromTypeNode(firstTypeArg);
+      } else if (!call.spec.isFactory && progCall.arguments[0]) {
+        tsType = checker.getTypeAtLocation(progCall.arguments[0]);
+      } else {
+        throw new TurboSchemaCompileError(
+          "$",
+          "typia call requires an explicit type argument <T>",
+          "@turboschema/typia",
+        );
+      }
+
+      const ir = typiaMod.extractTypeIR(checker, tsType, progCall, {
+        objectMode: call.spec.objectMode,
+      });
+      const compiled = compileIRToCode(ir, {
+        target: call.spec.target,
+        runtimeSpecifier,
+        resultStyle: "typia",
+      });
+
+      const localVar = registerCompiledModule(
+        `typia-${call.spec.target}-${call.spec.objectMode}`,
+        compiled.code,
+      );
+      const accessor = call.spec.memberProp ? `${localVar}.${call.spec.memberProp}` : localVar;
+
+      if (call.spec.isFactory || !call.inputNode) {
+        excludedSpans.push({ start, end });
+        edits.push({ start, end, replacement: accessor });
+      } else {
+        const argStart = call.inputNode.getStart(sf);
+        excludedSpans.push({ start, end: argStart });
+        edits.push({ start, end: argStart, replacement: `${accessor}(` });
+      }
+    }
+  }
+
   if (edits.length === 0) return null;
 
   // Iteratively prune non-exported local schema declarations, helpers & imports that were ONLY
@@ -2126,6 +2428,9 @@ export async function transformSource(
     for (const d of autoImports.arktypeImportDecls) prunableImportDecls.add(d);
     for (const d of autoImports.yupImportDecls) prunableImportDecls.add(d);
     for (const d of autoImports.externalImportDecls) prunableImportDecls.add(d);
+  }
+  if (typiaImports) {
+    for (const d of typiaImports.importDecls) prunableImportDecls.add(d);
   }
   const pureSchemaRoots = new Set<string>([
     ...schemaBindings,

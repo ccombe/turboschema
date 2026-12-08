@@ -23,7 +23,7 @@ import type {
   StringCheckIR,
 } from "@turboschema/ir";
 
-export type ParserResultStyle = "turboschema" | "zod" | "valibot" | "arktype" | "effect";
+export type ParserResultStyle = "turboschema" | "zod" | "valibot" | "arktype" | "effect" | "typia";
 
 export interface EmitParseOptions {
   /** Import specifier for turboschema runtime helpers (default: "@turboschema/runtime"). */
@@ -2156,6 +2156,9 @@ class ParseEmitter {
     const runtimeSpecifier = options.runtimeSpecifier ?? "@turboschema/runtime";
     const kind = options.kind ?? "parser";
     const resultStyle = options.resultStyle ?? "turboschema";
+    if (resultStyle === "typia") {
+      this.runtimeImports.add("_valueAt");
+    }
 
     // Demand-driven emission from rootId: inlined leaf nodes with zero callers are never emitted!
     this.calledFns.add(this.ir.rootId);
@@ -2217,8 +2220,46 @@ class ParseEmitter {
     const rootCall = `p_${this.ir.rootId}`;
     let exportsBlock: string;
 
+    const pathRoot = resultStyle === "typia" ? "$input" : "$";
     if (kind === "json") {
-      exportsBlock = `export function parse(json) {
+      if (resultStyle === "typia") {
+        exportsBlock = `export function parse(json) {
+  let _parsed;
+  try {
+    _parsed = JSON.parse(json);
+  } catch (err) {
+    throw new TurboSchemaError("$input", err instanceof Error ? "invalid JSON: " + err.message : "invalid JSON", { cause: err });
+  }
+  const _r = ${rootCall}(_parsed);
+  if (_r === _ERR) throw new TurboSchemaError("$input" + _errPath, _errMsg);
+  return _r;
+}
+
+export function safeParse(json) {
+  let _parsed;
+  try {
+    _parsed = JSON.parse(json);
+  } catch (err) {
+    return { success: false, data: json, errors: [{ path: "$input", expected: err instanceof Error ? "valid JSON: " + err.message : "valid JSON", value: json }] };
+  }
+  const _r = ${rootCall}(_parsed);
+  return _r === _ERR ? { success: false, data: _parsed, errors: [{ path: "$input" + _errPath, expected: _errMsg, value: _valueAt(_parsed, _errPath) }] } : { success: true, data: _r };
+}
+
+export function isParse(json) {
+  let _parsed;
+  try {
+    _parsed = JSON.parse(json);
+  } catch {
+    return null;
+  }
+  const _r = ${rootCall}(_parsed);
+  return _r === _ERR ? null : _r;
+}
+
+export default { parse, safeParse, isParse };`;
+      } else {
+        exportsBlock = `export function parse(json) {
   let _parsed;
   try {
     _parsed = JSON.parse(json);
@@ -2242,6 +2283,7 @@ export function safeParse(json) {
 }
 
 export default { parse, safeParse };`;
+      }
     } else if (resultStyle === "arktype") {
       exportsBlock = `export function parse(v) {
   const _r = ${rootCall}(v);
@@ -2267,7 +2309,7 @@ export default { parse, apply, safeParse, is };`;
     } else {
       exportsBlock = `export function parse(v) {
   const _r = ${rootCall}(v);
-  if (_r === _ERR) throw new TurboSchemaError("$" + _errPath, _errMsg);
+  if (_r === _ERR) throw new TurboSchemaError("${pathRoot}" + _errPath, _errMsg);
   return _r;
 }
 
@@ -2278,7 +2320,9 @@ export function safeParse(v) {
       ? `return _r === _ERR ? { success: false, error: new TurboSchemaError("$" + _errPath, _errMsg) } : { success: true, data: _r };`
       : resultStyle === "valibot"
         ? `return _r === _ERR ? { success: false, issues: [{ path: "$" + _errPath, message: _errMsg }] } : { success: true, output: _r };`
-        : `return _r === _ERR ? { ok: false, path: "$" + _errPath, message: _errMsg } : { ok: true, value: _r };`
+        : resultStyle === "typia"
+          ? `return _r === _ERR ? { success: false, data: v, errors: [{ path: "$input" + _errPath, expected: _errMsg, value: _valueAt(v, _errPath) }] } : { success: true, data: _r };`
+          : `return _r === _ERR ? { ok: false, path: "$" + _errPath, message: _errMsg } : { ok: true, value: _r };`
   }
 }
 

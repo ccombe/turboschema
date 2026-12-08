@@ -90,6 +90,7 @@ export const ValibotOptError = TurboSchemaError;
 export const ArkTypeOptError = TurboSchemaError;
 export const EffectOptError = TurboSchemaError;
 export const YupOptError = TurboSchemaError;
+export const TypiaOptError = TurboSchemaError;
 
 function parsePathSegments(path: string): Array<string | number> {
   if (path === "$" || path === "") return [];
@@ -179,6 +180,54 @@ export function _fail(message: string): typeof _ERR {
 export function _prop(segment: string): typeof _ERR {
   _errPath = segment + _errPath;
   return _ERR;
+}
+
+/**
+ * Cold-path helper used by Typia-style validate() to recover the offending value at _errPath.
+ * Never called on happy paths.
+ */
+export function _valueAt(root: unknown, path: string): unknown {
+  let cur: unknown = root;
+  let i = 0;
+  const len = path.length;
+  while (i < len) {
+    if (cur === null || cur === undefined || typeof cur !== "object") return undefined;
+    const ch = path.charAt(i);
+    if (ch === ".") {
+      i++;
+      let end = i;
+      while (end < len && path.charAt(end) !== "." && path.charAt(end) !== "[") end++;
+      const key = path.slice(i, end);
+      i = end;
+      if (key === "<key>") return cur;
+      cur = Reflect.get(cur, key);
+    } else if (ch === "[") {
+      const close = path.indexOf("]", i + 1);
+      if (close === -1) return undefined;
+      const raw = path.slice(i + 1, close);
+      i = close + 1;
+      if (cur instanceof Map) {
+        cur = cur.get(raw);
+      } else if (cur instanceof Set) {
+        const targetIdx = Number(raw);
+        let idx = 0;
+        let found: unknown = undefined;
+        for (const item of cur) {
+          if (idx === targetIdx) {
+            found = item;
+            break;
+          }
+          idx++;
+        }
+        cur = found;
+      } else {
+        cur = Reflect.get(cur, raw);
+      }
+    } else {
+      return undefined;
+    }
+  }
+  return cur;
 }
 
 const HIGH_SURROGATE_RE = /[\uD800-\uDBFF]/;

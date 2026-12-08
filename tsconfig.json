@@ -109,6 +109,15 @@
       ],
       "@turboschema/yup/extractor": [
         "./packages/yup/src/extract.ts"
+      ],
+      "@turboschema/typia": [
+        "./packages/typia/src/index.ts"
+      ],
+      "@turboschema/typia/runtime": [
+        "./packages/typia/src/runtime.ts"
+      ],
+      "@turboschema/typia/extractor": [
+        "./packages/typia/src/extract.ts"
       ]
     }
   },
