@@ -1,62 +1,102 @@
-import { formatMultiplier, formatRatio, formatValue, type MetricView } from "./benchmarks";
+import {
+  formatConfigSnippet,
+  formatRatio,
+  formatValue,
+  METRIC_GROUPS,
+  type LibraryBenchmark,
+  type OptimizeKey,
+} from "./benchmarks";
 
-export function BenchmarkChart({ view }: { view: MetricView }) {
+export function BenchmarkChart({
+  lib,
+  optimize,
+  onCopyConfig,
+}: {
+  lib: LibraryBenchmark;
+  optimize: OptimizeKey;
+  onCopyConfig: (snippet: string) => void;
+}) {
+  const native = lib.native;
+  const turbo = lib.turbo[optimize];
+  const snippet = formatConfigSnippet(lib.id, optimize);
+
   return (
     <figure className="bench-chart">
       <figcaption>
-        <h2>{view.heading}</h2>
-        <span>{view.subtitle}</span>
+        <h2>
+          <a href={lib.url}>{lib.name}</a>
+        </h2>
+        <span>12-schema Worker + DO app · workerd V8</span>
       </figcaption>
-      {view.rows.map((row) => {
-        const single = row.pairs.length === 1;
-        const isBetter = row.pairs.every((p) => p.turbo <= p.native);
-        const summary = single
-          ? formatRatio(row.pairs[0].native, row.pairs[0].turbo, row.pairs[0].verb)
-          : row.pairs
-              .map((p) => `${formatMultiplier(p.native, p.turbo)} ${p.label}`)
-              .join(" · ");
 
-        return (
-          <section className="lib-group" key={row.id}>
-            <div className="lib-heading">
-              <h3>
-                <a href={row.url}>{row.name}</a>
-                {row.note && <small className="lib-note">{row.note}</small>}
-              </h3>
-              <span className={isBetter ? "better" : "tradeoff"}>{summary}</span>
-            </div>
-            <div className={single ? "bars" : "bars multi"}>
-              {row.pairs.map((pair) => {
-                const max = Math.max(pair.native, pair.turbo);
-                const nativePct = Math.max(1.5, (pair.native / max) * 100);
-                const turboPct = Math.max(1.5, (pair.turbo / max) * 100);
-                const prefix = single ? "" : `${pair.label} · `;
-                return (
-                  <div className="pair-block" key={pair.label}>
-                    <div className="bar-row">
-                      <code>{`${prefix}native`}</code>
-                      <div className="bar-track">
-                        <div className="bar native" style={{ width: `${nativePct}%` }} />
-                      </div>
-                      <span>{formatValue(pair.native, pair.unit)}</span>
-                    </div>
-                    <div className="bar-row">
-                      <code>{`${prefix}turbo`}</code>
-                      <div className="bar-track">
-                        <div className="bar turbo" style={{ width: `${turboPct}%` }} />
-                      </div>
-                      <span>{formatValue(pair.turbo, pair.unit)}</span>
-                    </div>
+      {METRIC_GROUPS.map((group) => (
+        <section className="metric-group" key={group.title}>
+          <h3 className="group-title">{group.title}</h3>
+          {group.rows.map((row) => {
+            const turboVal = turbo[row.field];
+            if (native === null) {
+              return (
+                <div className="metric-row single-row" key={row.field}>
+                  <span className="row-label">{row.label}</span>
+                  <div className="bar-track">
+                    <div className="bar turbo" style={{ width: "32%" }} />
                   </div>
-                );
-              })}
-            </div>
-          </section>
-        );
-      })}
-      <p className="typia-note">
-        Also compiles plain TypeScript types via Typia with zero <code>ts-patch</code> on the same 12 schemas — 6.42 KB gz, +104 KB heap, 196 ns validate (854 ns with JSON.parse).
-      </p>
+                  <span className="row-val">{formatValue(turboVal, row.unit)}</span>
+                </div>
+              );
+            }
+            const nativeVal = native[row.field];
+            const max = Math.max(nativeVal, turboVal);
+            const nativePct = Math.max(1.5, (nativeVal / max) * 100);
+            const turboPct = Math.max(1.5, (turboVal / max) * 100);
+            const isBetter = turboVal <= nativeVal;
+
+            return (
+              <div className="metric-block" key={row.field}>
+                <div className="metric-heading">
+                  <span className="row-label">{row.label}</span>
+                  <span className={isBetter ? "better" : "tradeoff"}>
+                    {formatRatio(nativeVal, turboVal, row.verb)}
+                  </span>
+                </div>
+                <div className="bar-row">
+                  <code>native</code>
+                  <div className="bar-track">
+                    <div className="bar native" style={{ width: `${nativePct}%` }} />
+                  </div>
+                  <span>{formatValue(nativeVal, row.unit)}</span>
+                </div>
+                <div className="bar-row">
+                  <code>+ turbo</code>
+                  <div className="bar-track">
+                    <div className="bar turbo" style={{ width: `${turboPct}%` }} />
+                  </div>
+                  <span>{formatValue(turboVal, row.unit)}</span>
+                </div>
+              </div>
+            );
+          })}
+        </section>
+      ))}
+
+      {native === null && (
+        <p className="typia-note">
+          Compiles plain TypeScript types directly at bundle time — zero <code>ts-patch</code>, zero{" "}
+          <code>eval</code>.
+        </p>
+      )}
+
+      <div className="config-bar">
+        <span className="config-label">vite.config.ts</span>
+        <button
+          type="button"
+          className="config-snippet"
+          title="Copy plugin config"
+          onClick={() => onCopyConfig(snippet)}
+        >
+          <code>{snippet}</code>
+        </button>
+      </div>
     </figure>
   );
 }

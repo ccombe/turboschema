@@ -1,5 +1,12 @@
 import { useEffect, useState } from "react";
-import { METRIC_ORDER, METRIC_VIEWS, type MetricKey } from "./benchmarks";
+import {
+  LIBRARY_BENCHMARKS,
+  LIBRARY_ORDER,
+  OPTIMIZE_META,
+  OPTIMIZE_ORDER,
+  type LibraryId,
+  type OptimizeKey,
+} from "./benchmarks";
 import { BenchmarkChart } from "./BenchmarkChart";
 import { copyText } from "./clipboard";
 import { TurboMark } from "./TurboMark";
@@ -44,8 +51,9 @@ function AgentMarks() {
 }
 
 export default function App() {
-  const [metric, setMetric] = useState<MetricKey>("bundle");
-  const [copy, setCopy] = useState<"ready" | "prompt" | "install" | "failed">("ready");
+  const [library, setLibrary] = useState<LibraryId>("zod");
+  const [optimize, setOptimize] = useState<OptimizeKey>("balanced");
+  const [copy, setCopy] = useState<"ready" | "prompt" | "install" | "config" | "failed">("ready");
 
   useEffect(() => {
     if (copy === "ready") return;
@@ -53,7 +61,7 @@ export default function App() {
     return () => clearTimeout(timeout);
   }, [copy]);
 
-  async function copyAndSay(text: string, copied: "prompt" | "install") {
+  async function copyAndSay(text: string, copied: "prompt" | "install" | "config") {
     try {
       await copyText(text);
       setCopy(copied);
@@ -82,19 +90,37 @@ export default function App() {
           <h1 id="title" className="title-zap">
             <span className="title-text">turboschema</span>
             <svg className="title-spark spark-1" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path d="M8 0c.8 4.4 2.2 5.8 6.6 6.6-4.4.8-5.8 2.2-6.6 6.6-.8-4.4-2.2-5.8-6.6-6.6C5.8 5.8 7.2 4.4 8 0Z" fill="#f5c946" stroke="#7a5310" strokeWidth="1" strokeLinejoin="round" />
+              <path
+                d="M8 0c.8 4.4 2.2 5.8 6.6 6.6-4.4.8-5.8 2.2-6.6 6.6-.8-4.4-2.2-5.8-6.6-6.6C5.8 5.8 7.2 4.4 8 0Z"
+                fill="#f5c946"
+                stroke="#7a5310"
+                strokeWidth="1"
+                strokeLinejoin="round"
+              />
             </svg>
             <svg className="title-spark spark-2" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path d="M8 0c.8 4.4 2.2 5.8 6.6 6.6-4.4.8-5.8 2.2-6.6 6.6-.8-4.4-2.2-5.8-6.6-6.6C5.8 5.8 7.2 4.4 8 0Z" fill="#ffe68a" stroke="#7a5310" strokeWidth="1" strokeLinejoin="round" />
+              <path
+                d="M8 0c.8 4.4 2.2 5.8 6.6 6.6-4.4.8-5.8 2.2-6.6 6.6-.8-4.4-2.2-5.8-6.6-6.6C5.8 5.8 7.2 4.4 8 0Z"
+                fill="#ffe68a"
+                stroke="#7a5310"
+                strokeWidth="1"
+                strokeLinejoin="round"
+              />
             </svg>
             <svg className="title-spark spark-3" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path d="M8 0c.8 4.4 2.2 5.8 6.6 6.6-4.4.8-5.8 2.2-6.6 6.6-.8-4.4-2.2-5.8-6.6-6.6C5.8 5.8 7.2 4.4 8 0Z" fill="#f5c946" stroke="#7a5310" strokeWidth="1" strokeLinejoin="round" />
+              <path
+                d="M8 0c.8 4.4 2.2 5.8 6.6 6.6-4.4.8-5.8 2.2-6.6 6.6-.8-4.4-2.2-5.8-6.6-6.6C5.8 5.8 7.2 4.4 8 0Z"
+                fill="#f5c946"
+                stroke="#7a5310"
+                strokeWidth="1"
+                strokeLinejoin="round"
+              />
             </svg>
           </h1>
           <p className="tagline">Drop-in optimising compiler for your existing schemas &amp; parsers</p>
           <p className="description">
             With turboschema you can optimise your existing schemas at bundle-time, shipping up to
-            19× smaller schema code, that validates up to 44× faster, using up to 51× less memory —
+            22× smaller schema code, that validates up to 45× faster, using up to 52× less memory —
             without sacrificing great errors during development or testing.
           </p>
           <div className="onboard-action">
@@ -111,9 +137,11 @@ export default function App() {
                 ? "Setup prompt copied"
                 : copy === "install"
                   ? "Install command copied"
-                  : copy === "failed"
-                    ? "Couldn’t copy. Please try again."
-                    : ""}
+                  : copy === "config"
+                    ? "Plugin config copied"
+                    : copy === "failed"
+                      ? "Couldn’t copy. Please try again."
+                      : ""}
             </p>
           </div>
           <p className="install">
@@ -130,19 +158,44 @@ export default function App() {
         </section>
 
         <section className="benchmarks" aria-label="Cloudflare workerd V8 benchmarks">
-          <div className="metric-switch" role="group" aria-label="Benchmark metric">
-            {METRIC_ORDER.map((key) => (
-              <button
-                type="button"
-                key={key}
-                aria-pressed={metric === key}
-                onClick={() => setMetric(key)}
-              >
-                {METRIC_VIEWS[key].label}
-              </button>
-            ))}
+          <div className="bench-controls">
+            <div className="toggle-row">
+              <span className="toggle-label">Library</span>
+              <div className="metric-switch" role="group" aria-label="Schema library">
+                {LIBRARY_ORDER.map((id) => (
+                  <button
+                    type="button"
+                    key={id}
+                    aria-pressed={library === id}
+                    onClick={() => setLibrary(id)}
+                  >
+                    {LIBRARY_BENCHMARKS[id].short}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="toggle-row">
+              <span className="toggle-label">Optimize</span>
+              <div className="metric-switch" role="group" aria-label="Optimization preset">
+                {OPTIMIZE_ORDER.map((key) => (
+                  <button
+                    type="button"
+                    key={key}
+                    aria-pressed={optimize === key}
+                    onClick={() => setOptimize(key)}
+                  >
+                    {OPTIMIZE_META[key].label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <p className="preset-hint">{OPTIMIZE_META[optimize].hint}</p>
           </div>
-          <BenchmarkChart view={METRIC_VIEWS[metric]} />
+          <BenchmarkChart
+            lib={LIBRARY_BENCHMARKS[library]}
+            optimize={optimize}
+            onCopyConfig={(snippet) => copyAndSay(snippet, "config")}
+          />
         </section>
       </main>
       <footer>

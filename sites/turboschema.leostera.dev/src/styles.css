@@ -261,15 +261,36 @@ h1 {
   max-width: 600px;
   margin: 0 auto;
 }
+.bench-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.toggle-label {
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #8a7a5f;
+  min-width: 62px;
+  text-align: right;
+}
 .metric-switch {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
   gap: 6px;
-  margin-bottom: 10px;
 }
 .metric-switch button {
-  padding: 6px 12px;
+  padding: 5px 11px;
   border: 1px solid #e6dcc6;
   border-radius: 999px;
   background: #fffef9;
@@ -277,6 +298,7 @@ h1 {
   font: inherit;
   font-size: 13px;
   font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
   transition:
     border-color 0.15s ease,
@@ -291,6 +313,12 @@ h1 {
   background: #2f2617;
   border-color: #2f2617;
   color: #faf8f1;
+}
+.preset-hint {
+  margin: 0;
+  text-align: center;
+  font-size: 12.5px;
+  color: #796b52;
 }
 .bench-chart {
   margin: 0;
@@ -315,59 +343,106 @@ h2 {
   font-weight: 560;
   margin: 0;
 }
-.lib-group + .lib-group {
-  margin-top: 8px;
-  padding-top: 8px;
+h2 a {
+  text-decoration: none;
+}
+h2 a:hover {
+  text-decoration: underline;
+}
+.metric-group + .metric-group {
+  margin-top: 12px;
+  padding-top: 12px;
   border-top: 1px solid #f1ead8;
 }
-.lib-heading {
+.group-title {
+  margin: 0 0 8px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #8a7a5f;
+}
+.metric-block + .metric-block {
+  margin-top: 9px;
+}
+.metric-heading {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 4px;
+  margin-bottom: 3px;
 }
-h3 {
-  font-size: 15px;
-  font-weight: 560;
-  margin: 0;
+.row-label {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: #2f2617;
 }
-.lib-note {
-  margin-left: 6px;
-  font-size: 12px;
-  font-weight: 400;
-  color: #796b52;
-}
-h3 a {
-  text-decoration: none;
-}
-h3 a:hover {
-  text-decoration: underline;
-}
-.lib-heading > span {
-  font-size: 14px;
+.metric-heading > span:last-child {
+  font-size: 13px;
   font-variant-numeric: tabular-nums;
 }
 .better {
   color: #8f6408;
+  font-weight: 500;
 }
 .tradeoff {
-  color: var(--muted);
-}
-.pair-block + .pair-block {
-  margin-top: 7px;
+  color: #796b52;
 }
 .bar-row {
   display: grid;
-  grid-template-columns: 142px 1fr 78px;
+  grid-template-columns: 60px 1fr 78px;
   align-items: center;
   gap: 10px;
 }
 .bar-row + .bar-row {
   margin-top: 3px;
 }
-.bars.multi .bar-track {
-  height: 9px;
+.metric-row.single-row {
+  display: grid;
+  grid-template-columns: 120px 1fr 78px;
+  align-items: center;
+  gap: 10px;
+}
+.metric-row.single-row + .metric-row.single-row {
+  margin-top: 6px;
+}
+.row-val {
+  text-align: right;
+  font-size: 13.5px;
+  font-variant-numeric: tabular-nums;
+  color: #574b37;
+  white-space: nowrap;
+}
+.config-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid #f1ead8;
+  flex-wrap: wrap;
+}
+.config-label {
+  font-family: "SFMono-Regular", Consolas, monospace;
+  font-size: 12px;
+  color: #8a7a5f;
+}
+.config-snippet {
+  padding: 4px 10px;
+  border: 1px solid #e6dcc6;
+  border-radius: 7px;
+  background: #faf8f1;
+  color: #241d11;
+  font-family: "SFMono-Regular", Consolas, monospace;
+  font-size: 12px;
+  cursor: pointer;
+  max-width: 100%;
+  overflow-x: auto;
+  transition: border-color 0.15s ease;
+}
+.config-snippet:hover {
+  border-color: #d4b25c;
 }
 .bar-row code {
   font-size: 12.5px;
@@ -490,8 +565,16 @@ footer a:hover {
     flex-direction: column;
     gap: 2px;
   }
+  .toggle-label {
+    min-width: auto;
+    text-align: center;
+  }
   .bar-row {
-    grid-template-columns: 124px 1fr 70px;
+    grid-template-columns: 54px 1fr 70px;
+    gap: 8px;
+  }
+  .metric-row.single-row {
+    grid-template-columns: 104px 1fr 70px;
     gap: 8px;
   }
   .bar-row code {

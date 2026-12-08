@@ -1,5 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { formatRatio, formatValue, METRIC_ORDER, METRIC_VIEWS } from "../src/benchmarks.ts";
+import {
+  formatConfigSnippet,
+  formatRatio,
+  formatValue,
+  LIBRARY_BENCHMARKS,
+  LIBRARY_ORDER,
+  METRIC_GROUPS,
+  OPTIMIZE_ORDER,
+} from "../src/benchmarks.ts";
 import { BLINK_MS, SETTLED_MS, STILL, ZAP_MS, blink, entrance, zap } from "../src/bolt.ts";
 import app, { onboarding } from "../src/worker.ts";
 
@@ -15,6 +23,7 @@ describe("turboschema.leostera.dev worker", () => {
     expect(body).toBe(onboarding);
     expect(body).toContain("bun add -D turboschema");
     expect(body).toContain("turboschema/vite");
+    expect(body).toContain('optimize: "balanced"');
   });
 
   test("falls through to ASSETS for non-/llms.txt paths", async () => {
@@ -25,25 +34,41 @@ describe("turboschema.leostera.dev worker", () => {
     expect(await res.text()).toBe("<html>ok</html>");
   });
 
-  test("benchmark dataset covers Bundle Size, Speed, and Memory Use with valid multipliers", () => {
-    expect(METRIC_ORDER).toEqual(["bundle", "speed", "memory"]);
-    for (const key of METRIC_ORDER) {
-      const view = METRIC_VIEWS[key];
-      expect(view.rows.length).toBe(5);
-      for (const row of view.rows) {
-        expect(row.pairs.length).toBeGreaterThan(0);
-        for (const pair of row.pairs) {
-          expect(pair.native).toBeGreaterThan(0);
-          expect(pair.turbo).toBeGreaterThan(0);
-          expect(formatValue(pair.turbo, pair.unit)).toMatch(/(KB|ns)$/);
-          const ratioText = formatRatio(pair.native, pair.turbo, pair.verb);
-          if (pair.turbo <= pair.native) {
-            expect(ratioText).toContain(pair.verb);
-          } else {
-            expect(ratioText).toMatch(/(larger|more|slower)$/);
+  test("benchmark dataset covers all 6 libraries × 3 optimize presets with valid formatting", () => {
+    expect(LIBRARY_ORDER).toEqual(["zod", "valibot", "arktype", "effect", "yup", "typia"]);
+    expect(OPTIMIZE_ORDER).toEqual(["balanced", "size", "speed"]);
+
+    for (const libId of LIBRARY_ORDER) {
+      const lib = LIBRARY_BENCHMARKS[libId];
+      for (const opt of OPTIMIZE_ORDER) {
+        const sample = lib.turbo[opt];
+        expect(formatConfigSnippet(libId, opt)).toContain(libId);
+        for (const group of METRIC_GROUPS) {
+          for (const row of group.rows) {
+            const val = sample[row.field];
+            expect(val).toBeGreaterThan(0);
+            expect(formatValue(val, row.unit)).toMatch(/(KB|ns|ms)$/);
+            if (lib.native) {
+              const nat = lib.native[row.field];
+              expect(nat).toBeGreaterThan(0);
+              const ratioText = formatRatio(nat, val, row.verb);
+              if (val <= nat) {
+                expect(ratioText).toContain(row.verb);
+              } else {
+                expect(ratioText).toMatch(/(larger|more|slower)$/);
+              }
+            }
           }
         }
       }
+    }
+
+    const valibot = LIBRARY_BENCHMARKS.valibot;
+    const valNative = valibot.native;
+    expect(valNative).not.toBeNull();
+    if (valNative) {
+      expect(valibot.turbo.size.bundleGzipKb).toBeLessThan(valNative.bundleGzipKb);
+      expect(valibot.turbo.size.bundleMinKb).toBeLessThan(valNative.bundleMinKb);
     }
   });
 

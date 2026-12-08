@@ -81,6 +81,7 @@ interface WorkerSpec {
   readonly label: string;
   readonly library: string;
   readonly compiled: boolean;
+  readonly optimize: "balanced" | "size" | "speed" | null;
   readonly port: number;
   readonly minBytes: number;
   readonly gzipBytes: number;
@@ -255,6 +256,7 @@ async function buildWorkerBundle(
     label: string;
     library: string;
     compiled: boolean;
+    optimize: "balanced" | "size" | "speed" | null;
     src: string;
     extra?: Partial<esbuild.BuildOptions>;
   },
@@ -282,6 +284,7 @@ async function buildWorkerBundle(
     label: item.label,
     library: item.library,
     compiled: item.compiled,
+    optimize: item.optimize,
     port,
     minBytes: out.contents.byteLength,
     gzipBytes: gzipSync(out.contents).byteLength,
@@ -404,6 +407,14 @@ function readWorkerdVersion(bin: string): string {
   return (new TextDecoder().decode(res.stdout).trim() || new TextDecoder().decode(res.stderr).trim() || "unknown");
 }
 
+function findPresetSpec(
+  specs: ReadonlyArray<WorkerSpec>,
+  lib: string,
+  opt: "balanced" | "size" | "speed",
+): WorkerSpec | undefined {
+  return specs.find((s) => s.library === lib && s.optimize === opt);
+}
+
 function round(n: number, digits = 2): number {
   const factor = 10 ** digits;
   return Math.round(n * factor) / factor;
@@ -420,34 +431,60 @@ async function main() {
       label: "empty baseline",
       library: "empty",
       compiled: false,
+      optimize: null,
       src: EMPTY_WORKER_SRC,
     });
 
-    const autoPlugin = (): Partial<esbuild.BuildOptions> => ({
+    const autoPlugin = (optimize: "balanced" | "size" | "speed"): Partial<esbuild.BuildOptions> => ({
       alias: { "@turboschema/runtime": RUNTIME_ENTRY },
-      plugins: [turboschemaEsbuild({ runtimeSpecifier: RUNTIME_ENTRY, onUnsupported: "error" })],
+      plugins: [
+        turboschemaEsbuild({ runtimeSpecifier: RUNTIME_ENTRY, onUnsupported: "error", optimize }),
+      ],
     });
 
-    const targets: ReadonlyArray<{
+    const PRESETS = ["balanced", "size", "speed"] as const;
+    const LIB_DEFS = [
+      { id: "zod", cap: "Zod", label: "zod v4", src: ZOD_APP_SRC, hasNative: true },
+      { id: "valibot", cap: "Valibot", label: "valibot v1.6", src: VALIBOT_APP_SRC, hasNative: true },
+      { id: "arktype", cap: "Arktype", label: "arktype v3", src: ARKTYPE_APP_SRC, hasNative: true },
+      { id: "effect", cap: "Effect", label: "effect v3", src: EFFECT_APP_SRC, hasNative: true },
+      { id: "yup", cap: "Yup", label: "yup v1.7", src: YUP_APP_SRC, hasNative: true },
+      { id: "typia", cap: "Typia", label: "typia", src: TYPIA_APP_SRC, hasNative: false },
+    ] as const;
+
+    const targets: Array<{
       id: string;
       label: string;
       library: string;
       compiled: boolean;
+      optimize: "balanced" | "size" | "speed" | null;
       src: string;
       extra?: Partial<esbuild.BuildOptions>;
-    }> = [
-      { id: "zod", label: "zod v4", library: "zod", compiled: false, src: ZOD_APP_SRC },
-      { id: "tsZod", label: "zod + turboschema", library: "zod", compiled: true, src: ZOD_APP_SRC, extra: autoPlugin() },
-      { id: "valibot", label: "valibot v1.6", library: "valibot", compiled: false, src: VALIBOT_APP_SRC },
-      { id: "tsValibot", label: "valibot + turboschema", library: "valibot", compiled: true, src: VALIBOT_APP_SRC, extra: autoPlugin() },
-      { id: "arktype", label: "arktype v3", library: "arktype", compiled: false, src: ARKTYPE_APP_SRC },
-      { id: "tsArktype", label: "arktype + turboschema", library: "arktype", compiled: true, src: ARKTYPE_APP_SRC, extra: autoPlugin() },
-      { id: "effect", label: "effect v3", library: "effect", compiled: false, src: EFFECT_APP_SRC },
-      { id: "tsEffect", label: "effect + turboschema", library: "effect", compiled: true, src: EFFECT_APP_SRC, extra: autoPlugin() },
-      { id: "yup", label: "yup v1.7", library: "yup", compiled: false, src: YUP_APP_SRC },
-      { id: "tsYup", label: "yup + turboschema", library: "yup", compiled: true, src: YUP_APP_SRC, extra: autoPlugin() },
-      { id: "tsTypia", label: "typia + turboschema", library: "typia", compiled: true, src: TYPIA_APP_SRC, extra: autoPlugin() },
-    ];
+    }> = [];
+    for (const lib of LIB_DEFS) {
+      if (lib.hasNative) {
+        targets.push({
+          id: lib.id,
+          label: lib.label,
+          library: lib.id,
+          compiled: false,
+          optimize: null,
+          src: lib.src,
+        });
+      }
+      for (const opt of PRESETS) {
+        const optCap = (opt[0] ?? "").toUpperCase() + opt.slice(1);
+        targets.push({
+          id: `ts${lib.cap}${optCap}`,
+          label: `${lib.id} + ts (${opt})`,
+          library: lib.id,
+          compiled: true,
+          optimize: opt,
+          src: lib.src,
+          extra: autoPlugin(opt),
+        });
+      }
+    }
 
     const specs = await Promise.all(targets.map((t) => buildWorkerBundle(dir, t)));
 
@@ -606,17 +643,22 @@ ${allSpecs
       await measureRowSequential(row);
       for (const lib of ["zod", "valibot", "arktype", "effect", "yup"]) {
         const nat = specs.find((s) => s.library === lib && !s.compiled);
-        const ts = specs.find((s) => s.library === lib && s.compiled);
-        if (!nat || !ts) continue;
+        if (!nat) continue;
         const nNs = throughput.get(nat.id)?.get(row.op) ?? 0;
-        const tNs = throughput.get(ts.id)?.get(row.op) ?? 0;
-        const mult = tNs > 0 ? nNs / tNs : 0;
-        console.log(
-          `  ${nat.label.padEnd(14)} ${nNs.toFixed(1).padStart(9)} ns  ->  ${tNs.toFixed(1).padStart(7)} ns  (${mult.toFixed(1)}x faster)`,
-        );
+        const parts = PRESETS.map((opt) => {
+          const ts = findPresetSpec(specs, lib, opt);
+          const tNs = ts ? (throughput.get(ts.id)?.get(row.op) ?? 0) : 0;
+          const mult = tNs > 0 ? nNs / tNs : 0;
+          return `${opt}:${tNs.toFixed(0)}ns(${mult.toFixed(1)}x)`;
+        }).join("  ");
+        console.log(`  ${nat.label.padEnd(14)} ${nNs.toFixed(1).padStart(9)} ns  ->  ${parts}`);
       }
-      const typiaNs = throughput.get("tsTypia")?.get(row.op) ?? 0;
-      console.log(`  ${"typia (AOT)".padEnd(14)} ${"".padStart(12)}      ${typiaNs.toFixed(1).padStart(7)} ns`);
+      const typiaParts = PRESETS.map((opt) => {
+        const ts = findPresetSpec(specs, "typia", opt);
+        const tNs = ts ? (throughput.get(ts.id)?.get(row.op) ?? 0) : 0;
+        return `${opt}:${tNs.toFixed(0)}ns`;
+      }).join("  ");
+      console.log(`  ${"typia (AOT)".padEnd(14)} ${"".padStart(12)}      ${typiaParts}`);
       return measureAllOps(idx + 1);
     };
 
@@ -665,6 +707,7 @@ ${allSpecs
           label: s.label,
           library: s.library,
           compiled: s.compiled,
+          optimize: s.optimize,
           bundleMinKb: round(s.minBytes / 1024, 2),
           bundleGzipKb: round(s.gzipBytes / 1024, 2),
           strippedLib: s.strippedLib,

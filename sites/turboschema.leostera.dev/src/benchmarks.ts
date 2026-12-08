@@ -1,39 +1,72 @@
 import libraries from "./libraries.json";
 
-export type MetricKey = "bundle" | "speed" | "memory";
 export type LibraryId = keyof typeof libraries;
+export type OptimizeKey = "balanced" | "size" | "speed";
+export type MetricUnit = "kb" | "ns" | "ms";
+export type MetricVerb = "smaller" | "faster" | "less";
 
-export interface ComparisonPair {
-  readonly label: string;
-  readonly native: number;
-  readonly turbo: number;
-  readonly unit: "kb" | "ns";
-  readonly verb: "smaller" | "less" | "faster";
+export interface BenchmarkSample {
+  readonly bundleGzipKb: number;
+  readonly bundleMinKb: number;
+  readonly jsonValidNs: number;
+  readonly validateValidNs: number;
+  readonly validateInvalidNs: number;
+  readonly coldHeapKb: number;
+  readonly rssKb: number;
+  readonly bootMs: number;
 }
 
-export interface LibraryRow {
+export interface LibraryBenchmark {
   readonly id: LibraryId;
   readonly name: string;
+  readonly short: string;
   readonly url: string;
-  readonly note?: string;
-  readonly pairs: readonly ComparisonPair[];
+  readonly native: BenchmarkSample | null;
+  readonly turbo: Readonly<Record<OptimizeKey, BenchmarkSample>>;
 }
 
-export interface MetricView {
-  readonly key: MetricKey;
+export interface OptimizeMeta {
+  readonly key: OptimizeKey;
   readonly label: string;
-  readonly heading: string;
-  readonly subtitle: string;
-  readonly rows: readonly LibraryRow[];
+  readonly hint: string;
 }
 
-function row(
+export const LIBRARY_ORDER: readonly LibraryId[] = [
+  "zod",
+  "valibot",
+  "arktype",
+  "effect",
+  "yup",
+  "typia",
+];
+
+export const OPTIMIZE_ORDER: readonly OptimizeKey[] = ["balanced", "size", "speed"];
+
+export const OPTIMIZE_META: Readonly<Record<OptimizeKey, OptimizeMeta>> = {
+  balanced: {
+    key: "balanced",
+    label: "Balanced",
+    hint: "Default — LTO sharing + fast inlined hot path",
+  },
+  size: {
+    key: "size",
+    label: "Size",
+    hint: "Compact runtime helpers + LTO for smallest bundles",
+  },
+  speed: {
+    key: "speed",
+    label: "Speed",
+    hint: "Aggressive per-schema inlining for peak throughput",
+  },
+};
+
+function makeLib(
   id: LibraryId,
-  pairs: readonly ComparisonPair[],
-  note?: string,
-): LibraryRow {
-  const lib = libraries[id];
-  return { id, name: lib.name, url: lib.url, note, pairs };
+  native: BenchmarkSample | null,
+  turbo: Readonly<Record<OptimizeKey, BenchmarkSample>>,
+): LibraryBenchmark {
+  const meta = libraries[id];
+  return { id, name: meta.name, short: meta.short, url: meta.url, native, turbo };
 }
 
 /**
@@ -41,101 +74,335 @@ function row(
  * app (exact same TypeScript source before & after turboschemaEsbuild() in zero-code-change
  * auto mode, 16 mixed valid & 16 mixed invalid payloads; `bun run bench:workerd`).
  */
-export const METRIC_VIEWS: Record<MetricKey, MetricView> = {
-  bundle: {
-    key: "bundle",
-    label: "Bundle Size",
-    heading: "Bundle Size",
-    subtitle: "12-schema Worker + DO app · gzipped bundle · workerd V8",
-    rows: [
-      row("zod", [{ label: "gzip", native: 94.43, turbo: 7.26, unit: "kb", verb: "smaller" }]),
-      row("valibot", [{ label: "gzip", native: 4.96, turbo: 6.85, unit: "kb", verb: "smaller" }]),
-      row("arktype", [{ label: "gzip", native: 123.53, turbo: 6.39, unit: "kb", verb: "smaller" }]),
-      row("effect", [{ label: "gzip", native: 58.50, turbo: 7.00, unit: "kb", verb: "smaller" }]),
-      row("yup", [{ label: "gzip", native: 15.96, turbo: 7.25, unit: "kb", verb: "smaller" }]),
-    ],
-  },
-  speed: {
-    key: "speed",
-    label: "Speed",
-    heading: "Speed",
-    subtitle: "16 mixed payloads across 12 schemas · JSON.parse+validate & validate · lower is faster",
-    rows: [
-      row("zod", [
-        { label: "JSON+val", native: 2226.8, turbo: 798.3, unit: "ns", verb: "faster" },
-        { label: "validate", native: 1698.5, turbo: 186.1, unit: "ns", verb: "faster" },
-      ]),
-      row("valibot", [
-        { label: "JSON+val", native: 1467.6, turbo: 687.7, unit: "ns", verb: "faster" },
-        { label: "validate", native: 925.8, turbo: 172.4, unit: "ns", verb: "faster" },
-      ]),
-      row("arktype", [
-        { label: "JSON+val", native: 1577.5, turbo: 786.0, unit: "ns", verb: "faster" },
-        { label: "validate", native: 976.5, turbo: 209.8, unit: "ns", verb: "faster" },
-      ]),
-      row("effect", [
-        { label: "JSON+val", native: 5054.8, turbo: 869.5, unit: "ns", verb: "faster" },
-        { label: "validate", native: 4108.4, turbo: 211.1, unit: "ns", verb: "faster" },
-      ]),
-      row("yup", [
-        { label: "JSON+val", native: 10981.0, turbo: 921.5, unit: "ns", verb: "faster" },
-        { label: "validate", native: 9479.5, turbo: 215.5, unit: "ns", verb: "faster" },
-      ]),
-    ],
-  },
-  memory: {
-    key: "memory",
-    label: "Memory Use",
-    heading: "Memory Use",
-    subtitle: "12-schema app · cold V8 heap Δ & 16-isolate OS RSS Δ vs empty Worker",
-    rows: [
-      row("zod", [
-        { label: "V8 heap", native: 2302.8, turbo: 107.5, unit: "kb", verb: "less" },
-        { label: "OS RSS", native: 7259, turbo: 142, unit: "kb", verb: "less" },
-      ]),
-      row("valibot", [
-        { label: "V8 heap", native: 254.5, turbo: 105.6, unit: "kb", verb: "less" },
-        { label: "OS RSS", native: 374, turbo: 149, unit: "kb", verb: "less" },
-      ]),
-      row("arktype", [
-        { label: "V8 heap", native: 1444.2, turbo: 114.6, unit: "kb", verb: "less" },
-        { label: "OS RSS", native: 5685, turbo: 343, unit: "kb", verb: "less" },
-      ]),
-      row("effect", [
-        { label: "V8 heap", native: 2067.8, turbo: 109.6, unit: "kb", verb: "less" },
-        { label: "OS RSS", native: 5880, turbo: 151, unit: "kb", verb: "less" },
-      ]),
-      row("yup", [
-        { label: "V8 heap", native: 479.6, turbo: 140.3, unit: "kb", verb: "less" },
-        { label: "OS RSS", native: 3002, turbo: 193, unit: "kb", verb: "less" },
-      ]),
-    ],
-  },
+export const LIBRARY_BENCHMARKS: Readonly<Record<LibraryId, LibraryBenchmark>> = {
+  zod: makeLib(
+    "zod",
+    {
+      bundleGzipKb: 94.43,
+      bundleMinKb: 451.83,
+      jsonValidNs: 1929.6,
+      validateValidNs: 1347.8,
+      validateInvalidNs: 2311.9,
+      coldHeapKb: 2302.8,
+      rssKb: 7281,
+      bootMs: 16.18,
+    },
+    {
+      balanced: {
+        bundleGzipKb: 7.19,
+        bundleMinKb: 31.34,
+        jsonValidNs: 628.2,
+        validateValidNs: 144.8,
+        validateInvalidNs: 166.1,
+        coldHeapKb: 107.1,
+        rssKb: 239,
+        bootMs: 0.56,
+      },
+      size: {
+        bundleGzipKb: 4.97,
+        bundleMinKb: 15.18,
+        jsonValidNs: 830.4,
+        validateValidNs: 331.1,
+        validateInvalidNs: 255.5,
+        coldHeapKb: 84.9,
+        rssKb: 195,
+        bootMs: 0.49,
+      },
+      speed: {
+        bundleGzipKb: 7.29,
+        bundleMinKb: 34.97,
+        jsonValidNs: 627.8,
+        validateValidNs: 150.4,
+        validateInvalidNs: 162.9,
+        coldHeapKb: 106.5,
+        rssKb: 139,
+        bootMs: 0.68,
+      },
+    },
+  ),
+  valibot: makeLib(
+    "valibot",
+    {
+      bundleGzipKb: 4.96,
+      bundleMinKb: 14.88,
+      jsonValidNs: 1243.9,
+      validateValidNs: 716.1,
+      validateInvalidNs: 750.0,
+      coldHeapKb: 254.5,
+      rssKb: 367,
+      bootMs: 1.03,
+    },
+    {
+      balanced: {
+        bundleGzipKb: 6.81,
+        bundleMinKb: 30.62,
+        jsonValidNs: 575.8,
+        validateValidNs: 129.7,
+        validateInvalidNs: 87.9,
+        coldHeapKb: 105.8,
+        rssKb: 226,
+        bootMs: 0.6,
+      },
+      size: {
+        bundleGzipKb: 4.78,
+        bundleMinKb: 14.35,
+        jsonValidNs: 813.3,
+        validateValidNs: 307.2,
+        validateInvalidNs: 184.3,
+        coldHeapKb: 85.4,
+        rssKb: 216,
+        bootMs: 0.54,
+      },
+      speed: {
+        bundleGzipKb: 6.9,
+        bundleMinKb: 34.16,
+        jsonValidNs: 591.4,
+        validateValidNs: 118.3,
+        validateInvalidNs: 87.8,
+        coldHeapKb: 104.9,
+        rssKb: 144,
+        bootMs: 0.68,
+      },
+    },
+  ),
+  arktype: makeLib(
+    "arktype",
+    {
+      bundleGzipKb: 123.53,
+      bundleMinKb: 368.3,
+      jsonValidNs: 1412.5,
+      validateValidNs: 769.8,
+      validateInvalidNs: 399.3,
+      coldHeapKb: 1444.2,
+      rssKb: 5672,
+      bootMs: 15.42,
+    },
+    {
+      balanced: {
+        bundleGzipKb: 6.12,
+        bundleMinKb: 28.56,
+        jsonValidNs: 650.3,
+        validateValidNs: 123.8,
+        validateInvalidNs: 105.4,
+        coldHeapKb: 111.9,
+        rssKb: 226,
+        bootMs: 0.57,
+      },
+      size: {
+        bundleGzipKb: 5.73,
+        bundleMinKb: 27.53,
+        jsonValidNs: 666.5,
+        validateValidNs: 131.2,
+        validateInvalidNs: 109.6,
+        coldHeapKb: 116.8,
+        rssKb: 256,
+        bootMs: 0.54,
+      },
+      speed: {
+        bundleGzipKb: 6.4,
+        bundleMinKb: 33.08,
+        jsonValidNs: 646.6,
+        validateValidNs: 133.2,
+        validateInvalidNs: 103.9,
+        coldHeapKb: 114.2,
+        rssKb: 173,
+        bootMs: 0.65,
+      },
+    },
+  ),
+  effect: makeLib(
+    "effect",
+    {
+      bundleGzipKb: 58.5,
+      bundleMinKb: 182.63,
+      jsonValidNs: 3879.7,
+      validateValidNs: 3307.1,
+      validateInvalidNs: 6301.4,
+      coldHeapKb: 2068.8,
+      rssKb: 6024,
+      bootMs: 23.05,
+    },
+    {
+      balanced: {
+        bundleGzipKb: 6.71,
+        bundleMinKb: 31.94,
+        jsonValidNs: 690.5,
+        validateValidNs: 161.7,
+        validateInvalidNs: 2849.0,
+        coldHeapKb: 106.0,
+        rssKb: 215,
+        bootMs: 0.88,
+      },
+      size: {
+        bundleGzipKb: 6.78,
+        bundleMinKb: 34.43,
+        jsonValidNs: 679.5,
+        validateValidNs: 170.0,
+        validateInvalidNs: 2902.7,
+        coldHeapKb: 123.2,
+        rssKb: 278,
+        bootMs: 1.07,
+      },
+      speed: {
+        bundleGzipKb: 7.0,
+        bundleMinKb: 35.91,
+        jsonValidNs: 681.7,
+        validateValidNs: 167.1,
+        validateInvalidNs: 2857.4,
+        coldHeapKb: 109.2,
+        rssKb: 148,
+        bootMs: 1.41,
+      },
+    },
+  ),
+  yup: makeLib(
+    "yup",
+    {
+      bundleGzipKb: 15.96,
+      bundleMinKb: 50.36,
+      jsonValidNs: 8310.1,
+      validateValidNs: 7513.7,
+      validateInvalidNs: 14796.4,
+      coldHeapKb: 479.6,
+      rssKb: 2825,
+      bootMs: 6.43,
+    },
+    {
+      balanced: {
+        bundleGzipKb: 6.76,
+        bundleMinKb: 33.65,
+        jsonValidNs: 727.9,
+        validateValidNs: 171.1,
+        validateInvalidNs: 117.7,
+        coldHeapKb: 134.1,
+        rssKb: 267,
+        bootMs: 0.77,
+      },
+      size: {
+        bundleGzipKb: 6.5,
+        bundleMinKb: 35.14,
+        jsonValidNs: 719.3,
+        validateValidNs: 169.3,
+        validateInvalidNs: 112.0,
+        coldHeapKb: 140.1,
+        rssKb: 498,
+        bootMs: 0.92,
+      },
+      speed: {
+        bundleGzipKb: 7.24,
+        bundleMinKb: 40.79,
+        jsonValidNs: 722.7,
+        validateValidNs: 165.3,
+        validateInvalidNs: 119.3,
+        coldHeapKb: 139.8,
+        rssKb: 325,
+        bootMs: 1.17,
+      },
+    },
+  ),
+  typia: makeLib("typia", null, {
+    balanced: {
+      bundleGzipKb: 6.31,
+      bundleMinKb: 28.3,
+      jsonValidNs: 677.6,
+      validateValidNs: 152.7,
+      validateInvalidNs: 226.7,
+      coldHeapKb: 104.2,
+      rssKb: 218,
+      bootMs: 0.74,
+    },
+    size: {
+      bundleGzipKb: 6.12,
+      bundleMinKb: 26.34,
+      jsonValidNs: 691.5,
+      validateValidNs: 154.1,
+      validateInvalidNs: 220.2,
+      coldHeapKb: 110.7,
+      rssKb: 218,
+      bootMs: 0.69,
+    },
+    speed: {
+      bundleGzipKb: 6.41,
+      bundleMinKb: 31.88,
+      jsonValidNs: 679.5,
+      validateValidNs: 152.7,
+      validateInvalidNs: 221.5,
+      coldHeapKb: 103.5,
+      rssKb: 143,
+      bootMs: 0.73,
+    },
+  }),
 };
 
-export const METRIC_ORDER: readonly MetricKey[] = ["bundle", "speed", "memory"];
+export interface MetricRowSpec {
+  readonly label: string;
+  readonly field: keyof BenchmarkSample;
+  readonly unit: MetricUnit;
+  readonly verb: MetricVerb;
+}
 
-export function formatValue(value: number, unit: "kb" | "ns"): string {
+export interface MetricGroupSpec {
+  readonly title: string;
+  readonly rows: readonly MetricRowSpec[];
+}
+
+export const METRIC_GROUPS: readonly MetricGroupSpec[] = [
+  {
+    title: "Bundle Size",
+    rows: [
+      { label: "Gzipped", field: "bundleGzipKb", unit: "kb", verb: "smaller" },
+      { label: "Minified", field: "bundleMinKb", unit: "kb", verb: "smaller" },
+    ],
+  },
+  {
+    title: "Validation Speed",
+    rows: [
+      { label: "JSON + validate", field: "jsonValidNs", unit: "ns", verb: "faster" },
+      { label: "Validate", field: "validateValidNs", unit: "ns", verb: "faster" },
+      { label: "Reject invalid", field: "validateInvalidNs", unit: "ns", verb: "faster" },
+    ],
+  },
+  {
+    title: "Memory & Startup",
+    rows: [
+      { label: "Cold V8 heap", field: "coldHeapKb", unit: "kb", verb: "less" },
+      { label: "Isolate RSS", field: "rssKb", unit: "kb", verb: "less" },
+      { label: "Cold boot", field: "bootMs", unit: "ms", verb: "faster" },
+    ],
+  },
+];
+
+export function formatConfigSnippet(lib: LibraryId, opt: OptimizeKey): string {
+  if (opt === "balanced") return `turboschema({ frontends: ["${lib}"] })`;
+  return `turboschema({ frontends: ["${lib}"], optimize: "${opt}" })`;
+}
+
+export function formatValue(value: number, unit: MetricUnit): string {
   if (unit === "kb") {
     if (value >= 1000) return `${Math.round(value).toLocaleString("en-US")} KB`;
     if (value >= 100) return `${Math.round(value)} KB`;
     return `${value.toFixed(value < 10 ? 2 : 1)} KB`;
   }
+  if (unit === "ms") {
+    return `${value.toFixed(2)} ms`;
+  }
   if (value >= 1000) return `${Math.round(value).toLocaleString("en-US")} ns`;
-  return `${value.toFixed(1)} ns`;
+  return `${Math.round(value)} ns`;
 }
 
 export function formatMultiplier(native: number, turbo: number): string {
   const ratio = native / turbo;
-  const formatted = ratio >= 10 ? Math.round(ratio).toLocaleString("en-US") : ratio.toFixed(1);
+  const formatted =
+    ratio >= 10 ? Math.round(ratio).toLocaleString("en-US") : ratio >= 1.1 ? ratio.toFixed(1) : ratio.toFixed(2);
   return `${formatted}×`;
 }
 
-export function formatRatio(native: number, turbo: number, verb: ComparisonPair["verb"]): string {
+export function formatRatio(native: number, turbo: number, verb: MetricVerb): string {
   if (turbo > native) {
     const ratio = turbo / native;
     const opposite = verb === "smaller" ? "larger" : verb === "less" ? "more" : "slower";
-    return `${ratio >= 10 ? Math.round(ratio).toLocaleString("en-US") : ratio.toFixed(1)}× ${opposite}`;
+    const formatted = ratio >= 10 ? Math.round(ratio).toLocaleString("en-US") : ratio.toFixed(1);
+    return `${formatted}× ${opposite}`;
   }
   return `${formatMultiplier(native, turbo)} ${verb}`;
 }
