@@ -1,6 +1,6 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import "@fontsource/leckerli-one/latin-400.css";
+import "@fontsource/fugaz-one/latin-400.css";
 import "./styles.css";
 import App from "./App";
 

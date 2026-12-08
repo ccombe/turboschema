@@ -64,13 +64,13 @@ code {
   transform: rotate(4deg);
 }
 h1 {
-  font-family: "Leckerli One", cursive;
-  font-size: 72px;
+  font-family: "Fugaz One", ui-sans-serif, sans-serif;
+  font-size: 64px;
   font-weight: 400;
-  letter-spacing: -1.5px;
+  letter-spacing: -1.2px;
   font-kerning: normal;
-  line-height: 1.15;
-  margin: 0 0 4px;
+  line-height: 1.1;
+  margin: 0 0 6px;
 }
 .tagline {
   font-family: "SFMono-Regular", Consolas, monospace;
@@ -354,8 +354,8 @@ footer a:hover {
     padding: 40px 0 22px;
   }
   h1 {
-    font-size: 56px;
-    letter-spacing: -1.1px;
+    font-size: 46px;
+    letter-spacing: -0.9px;
   }
   .turbo-mark {
     width: 68px;

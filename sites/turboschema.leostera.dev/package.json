@@ -10,7 +10,7 @@
     "deploy": "cf deploy"
   },
   "dependencies": {
-    "@fontsource/leckerli-one": "^5.3.0",
+    "@fontsource/fugaz-one": "^5.3.1",
     "hono": "4.13.18",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"

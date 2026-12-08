@@ -38,16 +38,31 @@ describe("turboschema.leostera.dev worker", () => {
     }
   });
 
-  test("golden bolt animation settles exactly on STILL and cycles through charge -> grin -> happy", () => {
-    const settled = entrance(SETTLED_MS);
-    expect(settled).toEqual({ dropY: 0, scaleX: 1, scaleY: 1, alpha: 1, eyes: 1, glint: 1 });
+  test("golden bolt ZAAP landing flashes leader, bursts sparks, settles cleanly, and cycles zap", () => {
+    expect(entrance(60).leader).toBeGreaterThan(0);
+    expect(entrance(130).flash).toBeGreaterThan(0);
+    expect(entrance(160).burst).toBeGreaterThan(0);
+    expect(entrance(SETTLED_MS)).toEqual({
+      leader: 0,
+      alpha: 1,
+      flash: 0,
+      burst: 0,
+      dx: 0,
+      dy: 0,
+      scaleX: 1,
+      scaleY: 1,
+      eyes: 1,
+      glint: 1,
+    });
     expect(blink(0)).toBe(0);
     expect(blink(BLINK_MS / 2)).toBeCloseTo(1, 5);
     expect(blink(BLINK_MS)).toBeCloseTo(0, 5);
     expect(zap(0)).toEqual(STILL);
-    expect(zap(ZAP_MS * 0.15).mood).toBe("charge");
-    expect(zap(ZAP_MS * 0.42).mood).toBe("grin");
-    expect(zap(ZAP_MS * 0.42).sheen).toBeGreaterThan(0);
+    expect(zap(ZAP_MS * 0.14).mood).toBe("charge");
+    expect(zap(ZAP_MS * 0.14).crackle).toBeGreaterThan(0);
+    expect(zap(ZAP_MS * 0.34).mood).toBe("grin");
+    expect(zap(ZAP_MS * 0.34).flash).toBeGreaterThan(0);
+    expect(zap(ZAP_MS * 0.34).burst).toBeGreaterThan(0);
     expect(zap(ZAP_MS)).toEqual(STILL);
   });
 });

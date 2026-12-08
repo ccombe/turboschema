@@ -5,7 +5,7 @@
     "": {
       "name": "@turboschema/site",
       "dependencies": {
-        "@fontsource/leckerli-one": "^5.3.0",
+        "@fontsource/fugaz-one": "^5.3.1",
         "hono": "4.13.18",
         "react": "^19.3.1",
         "react-dom": "^19.3.1",
@@ -50,7 +50,7 @@
 
     "@emnapi/runtime": ["@emnapi/runtime@1.11.3", "", { "dependencies": { "tslib": "^2.4.0" } }, "sha512-Xz4Tpyki7XyrpbUK1jR1AhdAdaXyhhY4lZ3neLodmhpuWfy2PAQN5B46sAiU4liOXGLkHypn/qU+jvfWSCYYLA=="],
 
-    "@fontsource/leckerli-one": ["@fontsource/leckerli-one@5.3.1", "", {}, "sha512-iCfI0+MCK4MuO+a7qvr3RM9isG+ZtngE4AAwprihPiVitSv2st88mvT3DLd2ddOQVUeOFch6jX5hPgfwRj3LYw=="],
+    "@fontsource/fugaz-one": ["@fontsource/fugaz-one@5.3.1", "", {}, "sha512-UUJnyH4D7gMHaKOJcbYkHeiJr3G4hw4geT7XiYwEYjYNhbguCWukrMQ6GWPRg1zWBCVkjLrUZ/dLceRJFCPCCw=="],
 
     "@img/colour": ["@img/colour@1.1.0", "", {}, "sha512-Td76q7j57o/tLVdgS746cYARfSyxk8iEfRxewL9h4OMzYhbW4TAcppl0mT4eyqXddh6L/jwoM75mo7ixa/pCeQ=="],
 

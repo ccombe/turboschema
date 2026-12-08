@@ -1,10 +1,10 @@
 /**
  * The turboschema mark (public/turboschema.svg), drawn on a canvas:
- * a cheerful golden lightning bolt that zips in from above, lands with a
- * springy squash-and-stretch bounce, opens its eyes, and pops a golden glint.
- * Afterwards it blinks naturally and every few seconds (or on hover/click)
- * charges up with tiny crackling sparks, zips forward with a happy grin, and
- * flashes a star glint. Draws only while something moves; honors reduced motion.
+ * arrives with a sharp "ZAAP!" lightning strike from above—a forked sky-leader
+ * flash, instant white-gold impact strobe, ground shock-arcs & radial spark
+ * bursts, snappy squash-and-stretch landing with micro-crackle, then opens its
+ * eyes and pops a golden glint. Afterwards it blinks naturally and zaps again
+ * periodically or on hover/click. Honors prefers-reduced-motion.
  */
 export type Point = readonly [number, number];
 
@@ -13,6 +13,7 @@ export const MARK = {
   fill: "#f3c84b",
   shade: "#dfa422",
   shine: "#fff1b8",
+  hot: "#fffbe6",
   ink: "#6e4b10",
   eye: "#3a2809",
   blush: "#e89a5a",
@@ -26,39 +27,42 @@ export const GLINT_PATH =
   "M77 17c.6 3.2 1.6 4.2 4.8 4.8-3.2.6-4.2 1.6-4.8 4.8-.6-3.2-1.6-4.2-4.8-4.8 3.2-.6 4.2-1.6 4.8-4.8Z";
 
 export interface Entrance {
-  /** Drop-in vertical offset in SVG units (0 when settled). */
-  dropY: number;
-  /** Scale X/Y for landing squash-and-stretch (1 when settled). */
+  /** Forked leader lightning from the sky before/during impact (0..1). */
+  leader: number;
+  /** Bolt materialization opacity (0..1). */
+  alpha: number;
+  /** White-hot flash overlay on the bolt right at impact (0..1). */
+  flash: number;
+  /** Radial spark & ground shock-arc burst progress (0..1, 0 = none). */
+  burst: number;
+  /** Vertical drop & micro-crackle jitter in SVG units. */
+  dx: number;
+  dy: number;
+  /** Impact squash-and-stretch anchored near the bottom tip. */
   scaleX: number;
   scaleY: number;
-  /** Overall opacity (1 when settled). */
-  alpha: number;
-  /** Eye openness from 0 to 1. */
+  /** Eye openness (0..1). */
   eyes: number;
-  /** Initial sparkle pop (0..1). */
+  /** Star glint pop (0..1). */
   glint: number;
 }
 
 export interface Pose {
-  /** Horizontal & vertical nudge in SVG units. */
   dx: number;
   dy: number;
-  /** Tilt angle in radians around the bolt's center. */
   tilt: number;
-  /** Squash-and-stretch multipliers. */
   scaleX: number;
   scaleY: number;
-  /** 0 with eyes open, 1 shut. */
   blink: number;
-  /** Current expression during a zap cycle. */
   mood: "happy" | "charge" | "grin";
-  /** Intensity of crackling sparks & speed lines (0..1). */
-  sparks: number;
-  /** Glint scale (0..1.25). */
+  /** Electric crackle arcs around the bolt (0..1). */
+  crackle: number;
+  /** White-hot flash strobe on the bolt (0..1). */
+  flash: number;
+  /** Radial spark burst progress (0..1, 0 = none). */
+  burst: number;
   glintScale: number;
-  /** Glint rotation in radians. */
   glintSpin: number;
-  /** Sheen sweep position (-1..2, visible in 0..1). */
   sheen: number;
 }
 
@@ -70,56 +74,107 @@ export const STILL: Pose = {
   scaleY: 1,
   blink: 0,
   mood: "happy",
-  sparks: 0,
+  crackle: 0,
+  flash: 0,
+  burst: 0,
   glintScale: 1,
   glintSpin: 0,
   sheen: -1,
 };
 
-const DROP_START = 40;
-const DROP_MS = 280;
-const BOUNCE_MS = 460;
-const EYES_START = DROP_START + DROP_MS + 140;
-const EYES_MS = 180;
-const GLINT_START = EYES_START + 60;
-const GLINT_MS = 260;
+const LEADER_START = 20;
+const IMPACT_MS = 105;
+const RECOIL_MS = 380;
+const EYES_START = IMPACT_MS + 250;
+const EYES_MS = 160;
+const GLINT_START = EYES_START + 50;
+const GLINT_MS = 240;
 
 export const SETTLED_MS = Math.max(
-  DROP_START + DROP_MS + BOUNCE_MS,
+  IMPACT_MS + RECOIL_MS,
   EYES_START + EYES_MS,
   GLINT_START + GLINT_MS,
 );
-export const BLINK_MS = 160;
-export const ZAP_MS = 1550;
+export const BLINK_MS = 150;
+export const ZAP_MS = 1350;
 
 const clamp = (value: number) => Math.min(1, Math.max(0, value));
 const easeOut = (value: number) => 1 - (1 - clamp(value)) ** 3;
-const easeIn = (value: number) => clamp(value) ** 2;
 
 export function entrance(ms: number): Entrance {
   if (ms >= SETTLED_MS) {
-    return { dropY: 0, scaleX: 1, scaleY: 1, alpha: 1, eyes: 1, glint: 1 };
+    return {
+      leader: 0,
+      alpha: 1,
+      flash: 0,
+      burst: 0,
+      dx: 0,
+      dy: 0,
+      scaleX: 1,
+      scaleY: 1,
+      eyes: 1,
+      glint: 1,
+    };
   }
-  const dropT = clamp((ms - DROP_START) / DROP_MS);
-  const dropY = -36 * (1 - easeIn(dropT));
-  const alpha = clamp((ms - DROP_START) / 90);
 
+  // Phase 1: jagged sky leader flashes down (20..105ms)
+  if (ms < IMPACT_MS) {
+    const p = clamp((ms - LEADER_START) / (IMPACT_MS - LEADER_START));
+    return {
+      leader: p,
+      alpha: p > 0.72 ? (p - 0.72) / 0.28 : 0,
+      flash: p > 0.72 ? 1 : 0,
+      burst: 0,
+      dx: p > 0.72 ? (p < 0.86 ? -2 : 2) : 0,
+      dy: -16 * (1 - p),
+      scaleX: 0.68,
+      scaleY: 1.38,
+      eyes: 0,
+      glint: 0,
+    };
+  }
+
+  // Phase 2: ZAAP! instant strike impact, flash strobe, spark burst & recoil (105..485ms)
+  const since = ms - IMPACT_MS;
+  const p = clamp(since / RECOIL_MS);
+
+  // Brief lingering leader echo right after impact
+  const leader = since < 95 ? 1 - since / 95 : 0;
+  // Two-beat electric white-gold strobe (0..130ms)
+  const flash =
+    since < 55
+      ? 1 - (since / 55) * 0.45
+      : since < 90
+        ? 0.9
+        : since < 165
+          ? 0.9 * (1 - (since - 90) / 75)
+          : 0;
+  // Outward spark burst & ground shock-arcs (0..260ms)
+  const burst = since < 260 ? since / 260 : 0;
+
+  // Snappy landing squash (wide/flat right at impact) springing back to (1, 1)
   let scaleX = 1;
   let scaleY = 1;
-  if (dropT < 1) {
-    // Stretched slightly while zipping down
-    scaleX = 0.88 + 0.12 * (1 - dropT);
-    scaleY = 1.14 - 0.14 * (1 - dropT);
+  if (since < 45) {
+    const q = since / 45;
+    scaleX = 0.72 + 0.56 * q;
+    scaleY = 1.32 - 0.58 * q;
   } else {
-    const bounceT = clamp((ms - (DROP_START + DROP_MS)) / BOUNCE_MS);
-    const wave = Math.exp(-5.2 * bounceT) * Math.sin(bounceT * Math.PI * 2.5);
-    scaleX = 1 + 0.22 * wave;
-    scaleY = 1 - 0.22 * wave;
+    const q = clamp((since - 45) / (RECOIL_MS - 45));
+    const wave = Math.exp(-6.2 * q) * Math.cos(q * Math.PI * 2.5);
+    scaleX = 1 + 0.26 * wave;
+    scaleY = 1 - 0.26 * wave;
   }
+
+  // High-frequency electric crackle jitter that dies out quickly
+  const jitterAmp = since < 150 ? (1 - since / 150) * 2.6 : 0;
+  const dx = jitterAmp * Math.sin(since * 0.42);
+  const dy = jitterAmp * 0.5 * Math.cos(since * 0.55);
 
   const eyes = easeOut((ms - EYES_START) / EYES_MS);
   const glint = easeOut((ms - GLINT_START) / GLINT_MS);
-  return { dropY, scaleX, scaleY, alpha, eyes, glint };
+
+  return { leader, alpha: 1, flash, burst, dx, dy, scaleX, scaleY, eyes, glint };
 }
 
 export function blink(ms: number): number {
@@ -127,68 +182,72 @@ export function blink(ms: number): number {
 }
 
 /**
- * A playful turbo zap:
- *  - 0..420ms: leans back, wiggles with excited > < eyes & tiny sparks
- *  - 420..760ms: zips forward with golden sheen, speed lines, squash-and-stretch
- *  - 760..1550ms: happy ^ ^ grin with spinning star glint, settling smoothly to rest
+ * Interactive / periodic "ZAAP!" discharge:
+ *  - 0..26%: quick electric charge-up with > < eyes & crackling arcs
+ *  - 26..48%: sharp ZAAP strobe flash, radial spark burst & crisp squash-recoil
+ *  - 48..100%: proud ^ ^ grin, spinning star glint, bouncing cleanly to STILL
  */
 export function zap(ms: number): Pose {
   const t = clamp(ms / ZAP_MS);
   if (t <= 0 || t >= 1) return STILL;
 
-  // Phase 1: charge up (0..0.30)
-  if (t < 0.3) {
-    const p = t / 0.3;
-    const wiggle = Math.sin(p * Math.PI * 5) * 0.065 * p;
+  if (t < 0.26) {
+    const p = t / 0.26;
+    const buzz = Math.sin(p * Math.PI * 8) * 1.8 * p;
     return {
-      dx: -2.2 * p,
-      dy: 1.5 * p,
-      tilt: -0.1 * p + wiggle,
-      scaleX: 1 + 0.08 * p,
-      scaleY: 1 - 0.08 * p,
+      dx: buzz,
+      dy: 1.6 * p,
+      tilt: -0.09 * p + buzz * 0.03,
+      scaleX: 1 + 0.1 * p,
+      scaleY: 1 - 0.1 * p,
       blink: 0,
       mood: "charge",
-      sparks: Math.sin(Math.PI * p),
-      glintScale: 1 - 0.35 * p,
-      glintSpin: -0.4 * p,
+      crackle: Math.sin(Math.PI * p),
+      flash: p > 0.8 ? (p - 0.8) * 2.5 : 0,
+      burst: 0,
+      glintScale: 1 - 0.3 * p,
+      glintSpin: -0.5 * p,
       sheen: -1,
     };
   }
 
-  // Phase 2: turbo surge forward (0.30..0.54)
-  if (t < 0.54) {
-    const p = (t - 0.3) / 0.24;
-    const surge = Math.sin(Math.PI * p);
+  if (t < 0.48) {
+    const p = (t - 0.26) / 0.22;
+    const snap = Math.sin(Math.PI * p);
+    const strobe = p < 0.25 ? 1 : p < 0.42 ? 0.3 : p < 0.58 ? 0.85 : 0.85 * (1 - (p - 0.58) / 0.42);
     return {
-      dx: -2.2 * (1 - p) + 4.5 * surge,
-      dy: -3.2 * surge,
-      tilt: 0.14 * surge,
-      scaleX: 1 - 0.12 * surge,
-      scaleY: 1 + 0.14 * surge,
+      dx: (1 - p) * 2.2 * Math.sin(p * Math.PI * 6),
+      dy: -4.2 * snap,
+      tilt: 0.13 * snap,
+      scaleX: 1 - 0.16 * snap,
+      scaleY: 1 + 0.18 * snap,
       blink: 0,
       mood: "grin",
-      sparks: surge,
-      glintScale: 0.65 + 0.65 * surge,
-      glintSpin: 1.4 * p,
+      crackle: 1 - p,
+      flash: clamp(strobe),
+      burst: p,
+      glintScale: 0.7 + 0.65 * snap,
+      glintSpin: 1.8 * p,
       sheen: p,
     };
   }
 
-  // Phase 3: proud bouncy settle with happy ^ ^ grin (0.54..1.0)
-  const p = (t - 0.54) / 0.46;
-  const decay = Math.exp(-4.5 * p);
-  const wobble = decay * Math.sin(p * Math.PI * 2);
+  const p = (t - 0.48) / 0.52;
+  const decay = Math.exp(-5 * p);
+  const bounce = decay * Math.sin(p * Math.PI * 2.5);
   return {
     dx: 0,
     dy: 0,
-    tilt: 0.05 * wobble,
-    scaleX: 1 + 0.09 * wobble,
-    scaleY: 1 - 0.09 * wobble,
+    tilt: 0.04 * bounce,
+    scaleX: 1 + 0.12 * bounce,
+    scaleY: 1 - 0.12 * bounce,
     blink: 0,
-    mood: p < 0.62 ? "grin" : "happy",
-    sparks: 0,
-    glintScale: 1 + 0.25 * Math.sin(Math.PI * clamp(p * 1.4)),
-    glintSpin: 1.4 * (1 - easeOut(p)),
+    mood: p < 0.58 ? "grin" : "happy",
+    crackle: 0,
+    flash: 0,
+    burst: 0,
+    glintScale: 1 + 0.22 * Math.sin(Math.PI * clamp(p * 1.4)),
+    glintSpin: 1.8 * (1 - easeOut(p)),
     sheen: -1,
   };
 }
@@ -200,6 +259,117 @@ interface Shapes {
   readonly glint: Path2D;
 }
 
+function drawSkyLeader(ctx: CanvasRenderingContext2D, strength: number): void {
+  if (strength <= 0.02) return;
+  ctx.save();
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+
+  // Soft golden corona behind the strike column
+  ctx.globalAlpha = strength * 0.45;
+  ctx.strokeStyle = MARK.spark;
+  ctx.lineWidth = 10;
+  ctx.beginPath();
+  ctx.moveTo(60, -6);
+  ctx.lineTo(44, 28);
+  ctx.lineTo(54, 42);
+  ctx.lineTo(38, 84);
+  ctx.stroke();
+
+  // Sharp jagged white-gold core leader + tiny fork branch
+  ctx.globalAlpha = Math.min(1, strength * 1.2);
+  ctx.strokeStyle = MARK.hot;
+  ctx.lineWidth = 3.2;
+  ctx.beginPath();
+  ctx.moveTo(60, -6);
+  ctx.lineTo(44, 28);
+  ctx.lineTo(54, 42);
+  ctx.lineTo(38, 84);
+  ctx.moveTo(48, 22);
+  ctx.lineTo(32, 34);
+  ctx.lineTo(25, 31);
+  ctx.moveTo(52, 46);
+  ctx.lineTo(68, 56);
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+function drawBurst(ctx: CanvasRenderingContext2D, progress: number): void {
+  if (progress <= 0.01 || progress >= 1) return;
+  const fade = 1 - progress;
+  ctx.save();
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  ctx.globalAlpha = fade;
+
+  // Ground impact shock-sparks fanning out from tip (38, 84)
+  const spread = 6 + progress * 24;
+  const len = 6 + (1 - progress) * 5;
+  const groundAngles = [-Math.PI * 0.88, -Math.PI * 0.72, -Math.PI * 0.28, -Math.PI * 0.12];
+  ctx.strokeStyle = MARK.ink;
+  ctx.lineWidth = 2.4;
+  for (const ang of groundAngles) {
+    const x1 = 38 + Math.cos(ang) * spread;
+    const y1 = 84 + Math.sin(ang) * (spread * 0.55);
+    const x2 = x1 + Math.cos(ang) * len;
+    const y2 = y1 + Math.sin(ang) * (len * 0.55);
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.stroke();
+  }
+
+  // Mini jagged electric zig-zag sparks bursting from the bolt's sides
+  const sideSparks: readonly [Point, Point, Point][] = [
+    [[24, 44], [14 - progress * 8, 38 - progress * 5], [10 - progress * 10, 44 - progress * 6]],
+    [[70, 38], [80 + progress * 7, 32 - progress * 4], [84 + progress * 9, 39 - progress * 5]],
+    [[64, 62], [74 + progress * 8, 66 + progress * 5], [78 + progress * 10, 61 + progress * 6]],
+  ];
+  ctx.strokeStyle = MARK.shade;
+  ctx.lineWidth = 2.2;
+  for (const [a, b, c] of sideSparks) {
+    ctx.beginPath();
+    ctx.moveTo(a[0], a[1]);
+    ctx.lineTo(b[0], b[1]);
+    ctx.lineTo(c[0], c[1]);
+    ctx.stroke();
+  }
+
+  // Ground impact ring flash right beneath the tip
+  ctx.strokeStyle = MARK.spark;
+  ctx.lineWidth = 2.5 * fade;
+  ctx.beginPath();
+  ctx.ellipse(38, 85, 8 + progress * 20, 2.5 + progress * 4, 0, 0, 2 * Math.PI);
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+function drawCrackle(ctx: CanvasRenderingContext2D, intensity: number): void {
+  if (intensity <= 0.02) return;
+  ctx.save();
+  ctx.globalAlpha = intensity;
+  ctx.strokeStyle = MARK.ink;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  ctx.lineWidth = 2;
+
+  // Tiny forked electric zaps dancing around the charging bolt
+  ctx.beginPath();
+  ctx.moveTo(20, 34);
+  ctx.lineTo(13, 30);
+  ctx.lineTo(16, 24);
+  ctx.moveTo(74, 48);
+  ctx.lineTo(82, 44);
+  ctx.lineTo(80, 52);
+  ctx.moveTo(24, 68);
+  ctx.lineTo(16, 72);
+  ctx.lineTo(19, 78);
+  ctx.stroke();
+  ctx.restore();
+}
+
 function drawFace(
   ctx: CanvasRenderingContext2D,
   mood: Pose["mood"],
@@ -207,14 +377,14 @@ function drawFace(
 ): void {
   if (eyeOpen <= 0) return;
 
-  // Soft rosy cheeks
+  ctx.save();
   ctx.fillStyle = MARK.blush;
   ctx.globalAlpha *= mood === "grin" ? 0.65 : 0.45;
   ctx.beginPath();
   ctx.arc(38.5, 46.5, 2.1, 0, 2 * Math.PI);
   ctx.arc(58.5, 46.5, 2.1, 0, 2 * Math.PI);
   ctx.fill();
-  ctx.globalAlpha = 1;
+  ctx.restore();
 
   ctx.strokeStyle = MARK.eye;
   ctx.fillStyle = MARK.eye;
@@ -222,7 +392,6 @@ function drawFace(
   ctx.lineJoin = "round";
 
   if (mood === "charge") {
-    // Excited > < eyes
     ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.moveTo(41, 40.8);
@@ -232,7 +401,6 @@ function drawFace(
     ctx.lineTo(52, 43);
     ctx.lineTo(56, 45.2);
     ctx.stroke();
-    // Determined little 'o' / grin
     ctx.beginPath();
     ctx.arc(48.5, 48.6, 1.8, 0, 2 * Math.PI);
     ctx.fill();
@@ -240,7 +408,6 @@ function drawFace(
   }
 
   if (mood === "grin") {
-    // Joyful ^ ^ eyes + wide smile
     ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.moveTo(41, 43.8);
@@ -256,7 +423,6 @@ function drawFace(
     return;
   }
 
-  // Happy resting eyes (with blink) + cute curved smile
   ctx.beginPath();
   ctx.ellipse(43.5, 43, 2.3, 2.3 * eyeOpen, 0, 0, 2 * Math.PI);
   ctx.ellipse(53.5, 43, 2.3, 2.3 * eyeOpen, 0, 0, 2 * Math.PI);
@@ -267,40 +433,6 @@ function drawFace(
   ctx.moveTo(46, 48);
   ctx.quadraticCurveTo(48.5, 51.2, 51, 48);
   ctx.stroke();
-}
-
-function drawSparks(ctx: CanvasRenderingContext2D, intensity: number, mood: Pose["mood"]): void {
-  if (intensity <= 0.02) return;
-  ctx.save();
-  ctx.globalAlpha *= intensity;
-  ctx.strokeStyle = MARK.ink;
-  ctx.lineCap = "round";
-  ctx.lineWidth = 2.2;
-
-  if (mood === "charge") {
-    // Little crackling electric ticks around the bolt
-    ctx.beginPath();
-    ctx.moveTo(16, 36);
-    ctx.lineTo(10, 32);
-    ctx.moveTo(76, 54);
-    ctx.lineTo(83, 57);
-    ctx.moveTo(22, 70);
-    ctx.lineTo(16, 75);
-    ctx.stroke();
-  } else {
-    // Crisp speed lines trailing behind the surge
-    ctx.strokeStyle = MARK.shade;
-    ctx.lineWidth = 2.8;
-    ctx.beginPath();
-    ctx.moveTo(10, 44);
-    ctx.lineTo(22, 44);
-    ctx.moveTo(6, 56);
-    ctx.lineTo(20, 56);
-    ctx.moveTo(12, 68);
-    ctx.lineTo(23, 68);
-    ctx.stroke();
-  }
-  ctx.restore();
 }
 
 /** Draw one frame onto a square canvas `pixels` wide. */
@@ -314,61 +446,72 @@ export function draw(
   const scale = pixels / MARK.size;
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, pixels, pixels);
-  if (ent.alpha <= 0) return;
-
   ctx.setTransform(scale, 0, 0, scale, 0, 0);
-  ctx.globalAlpha = ent.alpha;
 
-  drawSparks(ctx, pose.sparks, pose.mood);
+  drawSkyLeader(ctx, ent.leader);
+  drawBurst(ctx, Math.max(ent.burst, pose.burst));
+  drawCrackle(ctx, pose.crackle);
 
-  // Bolt body + face transformed around its visual center (48, 50)
-  ctx.save();
-  ctx.translate(48 + pose.dx, 50 + ent.dropY + pose.dy);
-  ctx.rotate(pose.tilt);
-  ctx.scale(ent.scaleX * pose.scaleX, ent.scaleY * pose.scaleY);
-  ctx.translate(-48, -50);
-
-  ctx.fillStyle = MARK.fill;
-  ctx.fill(shapes.bolt);
-
-  ctx.save();
-  ctx.globalAlpha *= 0.55;
-  ctx.fillStyle = MARK.shade;
-  ctx.fill(shapes.shade);
-  ctx.restore();
-
-  ctx.save();
-  ctx.globalAlpha *= 0.65;
-  ctx.fillStyle = MARK.shine;
-  ctx.fill(shapes.shine);
-  ctx.restore();
-
-  // Golden gleam sweep across the bolt during a turbo surge
-  if (pose.sheen >= 0 && pose.sheen <= 1) {
+  if (ent.alpha > 0) {
     ctx.save();
-    ctx.clip(shapes.bolt);
-    const sx = 12 + pose.sheen * 78;
-    ctx.fillStyle = "rgba(255, 250, 220, 0.72)";
-    ctx.beginPath();
-    ctx.moveTo(sx - 8, 8);
-    ctx.lineTo(sx + 8, 8);
-    ctx.lineTo(sx - 12, 88);
-    ctx.lineTo(sx - 28, 88);
-    ctx.closePath();
-    ctx.fill();
+    ctx.globalAlpha = ent.alpha;
+
+    // Anchor squash-and-stretch near the strike tip (42, 82) so landing feels planted!
+    ctx.translate(42 + ent.dx + pose.dx, 82 + ent.dy + pose.dy);
+    ctx.rotate(pose.tilt);
+    ctx.scale(ent.scaleX * pose.scaleX, ent.scaleY * pose.scaleY);
+    ctx.translate(-42, -82);
+
+    ctx.fillStyle = MARK.fill;
+    ctx.fill(shapes.bolt);
+
+    ctx.save();
+    ctx.globalAlpha *= 0.55;
+    ctx.fillStyle = MARK.shade;
+    ctx.fill(shapes.shade);
+    ctx.restore();
+
+    ctx.save();
+    ctx.globalAlpha *= 0.65;
+    ctx.fillStyle = MARK.shine;
+    ctx.fill(shapes.shine);
+    ctx.restore();
+
+    if (pose.sheen >= 0 && pose.sheen <= 1) {
+      ctx.save();
+      ctx.clip(shapes.bolt);
+      const sx = 12 + pose.sheen * 78;
+      ctx.fillStyle = "rgba(255, 251, 224, 0.78)";
+      ctx.beginPath();
+      ctx.moveTo(sx - 8, 8);
+      ctx.lineTo(sx + 8, 8);
+      ctx.lineTo(sx - 12, 88);
+      ctx.lineTo(sx - 28, 88);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // White-gold electric strobe flash on ZAAP impact
+    const totalFlash = Math.min(1, ent.flash + pose.flash);
+    if (totalFlash > 0.02) {
+      ctx.save();
+      ctx.globalAlpha *= totalFlash * 0.85;
+      ctx.fillStyle = MARK.hot;
+      ctx.fill(shapes.bolt);
+      ctx.restore();
+    }
+
+    ctx.lineWidth = 3;
+    ctx.lineJoin = "round";
+    ctx.strokeStyle = MARK.ink;
+    ctx.stroke(shapes.bolt);
+
+    const eyeOpen = ent.eyes * Math.max(0.1, 1 - pose.blink);
+    drawFace(ctx, pose.mood, eyeOpen);
     ctx.restore();
   }
 
-  ctx.lineWidth = 3;
-  ctx.lineJoin = "round";
-  ctx.strokeStyle = MARK.ink;
-  ctx.stroke(shapes.bolt);
-
-  const eyeOpen = ent.eyes * Math.max(0.1, 1 - pose.blink);
-  drawFace(ctx, pose.mood, eyeOpen);
-  ctx.restore();
-
-  // 4-point golden star glint at top-right (77, 21.8)
   const gScale = ent.glint * pose.glintScale;
   if (gScale > 0.02) {
     ctx.save();
@@ -393,9 +536,8 @@ const LASTS = { zap: ZAP_MS, blink: BLINK_MS };
 const between = (low: number, high: number) => low + Math.random() * (high - low);
 
 /**
- * Animate the golden bolt on `canvas`, keeping it alive while visible:
- * natural blinks, periodic playful turbo zaps, and a zap on hover/click.
- * Returns a cleanup function that stops all timers and listeners.
+ * Strike onto `canvas` with a "ZAAP!" landing, then keep the golden bolt
+ * alive while visible: natural blinks, periodic zaps, and a zap on hover/click.
  */
 export function animateBolt(
   canvas: HTMLCanvasElement,
@@ -438,7 +580,7 @@ export function animateBolt(
     if (!settled && now - born >= SETTLED_MS) {
       settled = true;
       live();
-      later("blink", 600, false);
+      later("blink", 550, false);
     }
     render(now);
     if (!settled || moments.length > 0) frame = requestAnimationFrame(tick);
@@ -454,7 +596,7 @@ export function animateBolt(
     timers.push(
       window.setTimeout(() => {
         begin(kind);
-        if (again) later(kind, kind === "blink" ? between(3000, 6500) : between(6500, 11000));
+        if (again) later(kind, kind === "blink" ? between(3000, 6500) : between(6000, 10500));
       }, ms),
     );
   };
@@ -467,7 +609,7 @@ export function animateBolt(
     timers = [];
     if (alive) {
       later("blink", between(2800, 6000));
-      later("zap", between(4800, 8500));
+      later("zap", between(4500, 8000));
     }
   };
 
