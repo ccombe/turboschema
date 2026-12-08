@@ -13,6 +13,7 @@ export {
   _checkJwt,
   _checkUrl,
   _codePointLength,
+  _effectRemainder,
   _errMsg,
   _errPath,
   _fail,

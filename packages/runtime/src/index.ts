@@ -302,6 +302,20 @@ export function _floatSafeRemainder(val: number, step: number): number {
 }
 
 /**
+ * Decimal-fixed remainder matching Effect v3's `Number.remainder(dividend, divisor)`
+ * used by `Schema.multipleOf`.
+ */
+export function _effectRemainder(dividend: number, divisor: number): number {
+  const selfDecCount = (dividend.toString().split(".")[1] || "").length;
+  const divisorDecCount = (divisor.toString().split(".")[1] || "").length;
+  const decCount = selfDecCount > divisorDecCount ? selfDecCount : divisorDecCount;
+  if (decCount > 100) return dividend % divisor;
+  const selfInt = parseInt(dividend.toFixed(decCount).replace(".", ""), 10);
+  const divisorInt = parseInt(divisor.toFixed(decCount).replace(".", ""), 10);
+  return (selfInt % divisorInt) / Math.pow(10, decCount);
+}
+
+/**
  * Validates a URL string without trimming or mutating it (Valibot v.url() semantics).
  */
 export function _checkUrlRaw(raw: string): boolean {

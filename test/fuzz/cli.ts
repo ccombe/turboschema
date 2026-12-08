@@ -2,9 +2,10 @@
  * Deep differential fuzzing runner (`bun run fuzz`).
  *
  * Usage:
- *   bun run fuzz [--schemas=500] [--inputs=80] [--depth=3] [--seed=12345] [--zod-only|--valibot-only]
+ *   bun run fuzz [--schemas=500] [--inputs=80] [--depth=3] [--seed=12345] [--zod-only|--valibot-only|--effect-only]
  */
 
+import { runEffectFuzzCampaign } from "./effect.ts";
 import { runFuzzCampaign, type FuzzFailure } from "./lib.ts";
 import { runValibotFuzzCampaign } from "./valibot.ts";
 
@@ -21,6 +22,8 @@ const maxDepth = readNumArg("--depth=", 3);
 const seed = readNumArg("--seed=", Date.now() % 1_000_000);
 const zodOnly = process.argv.includes("--zod-only");
 const valibotOnly = process.argv.includes("--valibot-only");
+const effectOnly = process.argv.includes("--effect-only");
+const runAll = !zodOnly && !valibotOnly && !effectOnly;
 
 function reportFailures(label: string, failures: ReadonlyArray<FuzzFailure>): void {
   console.error(`[turboschema fuzz] FAIL (${label}): ${failures.length} / ${schemaCount} schemas failed (seed=${seed}):`);
@@ -35,7 +38,7 @@ function reportFailures(label: string, failures: ReadonlyArray<FuzzFailure>): vo
 
 let totalFailures = 0;
 
-if (!valibotOnly) {
+if (runAll || zodOnly) {
   console.log(
     `[turboschema fuzz] running ${schemaCount} random Zod v4 schemas (depth<=${maxDepth}) x ${inputsPerSchema} sampled + adversarial inputs (seed=${seed})...`,
   );
@@ -57,7 +60,7 @@ if (!valibotOnly) {
   }
 }
 
-if (!zodOnly) {
+if (runAll || valibotOnly) {
   console.log(
     `[turboschema fuzz] running ${schemaCount} random Valibot v1 schemas (depth<=${maxDepth}) x ${inputsPerSchema} sampled + adversarial inputs (seed=${seed})...`,
   );
@@ -76,6 +79,28 @@ if (!zodOnly) {
   } else {
     totalFailures += valibotFailures.length;
     reportFailures("Valibot v1", valibotFailures);
+  }
+}
+
+if (runAll || effectOnly) {
+  console.log(
+    `[turboschema fuzz] running ${schemaCount} random Effect v3 schemas (depth<=${maxDepth}) x ${inputsPerSchema} sampled + adversarial inputs (seed=${seed})...`,
+  );
+  const t0 = performance.now();
+  const effectFailures = await runEffectFuzzCampaign({
+    schemaCount,
+    inputsPerSchema,
+    maxDepth,
+    seed,
+  });
+  const elapsedMs = (performance.now() - t0).toFixed(0);
+  if (effectFailures.length === 0) {
+    console.log(
+      `[turboschema fuzz] PASS (Effect v3): ${schemaCount} schemas verified with 0 failures in ${elapsedMs}ms (seed=${seed}).`,
+    );
+  } else {
+    totalFailures += effectFailures.length;
+    reportFailures("Effect v3", effectFailures);
   }
 }
 

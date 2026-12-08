@@ -46,6 +46,7 @@ const OPTION_TYPE_ID = Symbol.for("effect/Option");
 
 const ANN_SCHEMA_ID = Symbol.for("effect/annotation/SchemaId");
 const ANN_IDENTIFIER = Symbol.for("effect/annotation/Identifier");
+const ANN_DESCRIPTION = Symbol.for("effect/annotation/Description");
 const ANN_JSON_SCHEMA = Symbol.for("effect/annotation/JSONSchema");
 const ANN_TYPE_CONSTRUCTOR = Symbol.for("effect/annotation/TypeConstructor");
 
@@ -286,6 +287,14 @@ function stripNullAndUndefinedFromAST(
   if (stripUndefined && ast._tag === "UndefinedKeyword") return null;
   if (stripNull && ast._tag === "Literal" && ast.literal === null) return null;
   return ast;
+}
+
+function astAllowsNull(ast: RawEffectAST): boolean {
+  if (ast._tag === "Literal" && ast.literal === null) return true;
+  if (ast._tag === "Union" && Array.isArray(ast.types)) {
+    return ast.types.some((t) => t._tag === "Literal" && t.literal === null);
+  }
+  return false;
 }
 
 function astAllowsUndefined(ast: RawEffectAST): boolean {
@@ -602,7 +611,7 @@ function applyNumberRefinement(
   if (sid === SID_MULTIPLE_OF) {
     const val = getJsonSchemaProp(refAst, "multipleOf");
     if (typeof val !== "number") fail(path, "malformed multipleOf refinement annotation");
-    checks.push({ kind: "multiple_of", value: val });
+    checks.push({ kind: "multiple_of", value: val, decimalFixed: true });
     return true;
   }
   return false;
@@ -742,13 +751,15 @@ function extractBuiltinFinalTransform(
 
   const id = getAnn(ast, ANN_IDENTIFIER);
   const sid = getAnn(ast, ANN_SCHEMA_ID);
+  const fromDesc = getAnn(from, ANN_DESCRIPTION);
+  const toSid = getAnn(to, ANN_SCHEMA_ID);
 
   if (sid === SID_PARSE_JSON && from._tag === "StringKeyword" && to._tag === "UnknownKeyword") {
     return { kind: "builtin_transform", op: "parse_json" };
   }
 
   if (from._tag === "StringKeyword") {
-    if (id === "Trim") {
+    if (id === "Trim" || (fromDesc === "a string that will be trimmed" && toSid === SID_TRIMMED)) {
       return {
         kind: "string",
         coerce: false,
@@ -756,7 +767,10 @@ function extractBuiltinFinalTransform(
         lengthUnit: "utf16",
       };
     }
-    if (id === "Lowercase") {
+    if (
+      id === "Lowercase" ||
+      (fromDesc === "a string that will be converted to lowercase" && toSid === SID_LOWERCASED)
+    ) {
       return {
         kind: "string",
         coerce: false,
@@ -764,7 +778,10 @@ function extractBuiltinFinalTransform(
         lengthUnit: "utf16",
       };
     }
-    if (id === "Uppercase") {
+    if (
+      id === "Uppercase" ||
+      (fromDesc === "a string that will be converted to uppercase" && toSid === SID_UPPERCASED)
+    ) {
       return {
         kind: "string",
         coerce: false,
@@ -772,7 +789,11 @@ function extractBuiltinFinalTransform(
         lengthUnit: "utf16",
       };
     }
-    if (id === "Capitalize") {
+    if (
+      id === "Capitalize" ||
+      (fromDesc === "a string that will be converted to a capitalized format" &&
+        toSid === SID_CAPITALIZED)
+    ) {
       return {
         kind: "string",
         coerce: false,
@@ -780,7 +801,11 @@ function extractBuiltinFinalTransform(
         lengthUnit: "utf16",
       };
     }
-    if (id === "Uncapitalize") {
+    if (
+      id === "Uncapitalize" ||
+      (fromDesc === "a string that will be converted to an uncapitalized format" &&
+        toSid === SID_UNCAPITALIZED)
+    ) {
       return {
         kind: "string",
         coerce: false,
@@ -788,15 +813,25 @@ function extractBuiltinFinalTransform(
         lengthUnit: "utf16",
       };
     }
-    if (id === "NumberFromString" && to._tag === "NumberKeyword") {
+    if (
+      (id === "NumberFromString" || fromDesc === "a string to be decoded into a number") &&
+      to._tag === "NumberKeyword"
+    ) {
       return { kind: "builtin_transform", op: "number_from_string" };
     }
-    if (id === "DateFromString" && isDateFromSelfAST(to)) {
+    if (
+      (id === "DateFromString" || fromDesc === "a string to be decoded into a Date") &&
+      isDateFromSelfAST(to)
+    ) {
       return { kind: "builtin_transform", op: "date_from_string" };
     }
   }
 
-  if (from._tag === "NumberKeyword" && id === "DateFromNumber" && isDateFromSelfAST(to)) {
+  if (
+    from._tag === "NumberKeyword" &&
+    (id === "DateFromNumber" || fromDesc === "a number to be decoded into a Date") &&
+    isDateFromSelfAST(to)
+  ) {
     return { kind: "builtin_transform", op: "date_from_number" };
   }
 
@@ -811,11 +846,12 @@ export function extractEffectIR(
   options: EffectExtractOptions = {},
 ): CompiledIR {
   const rootAst = getRootAST(schema);
-  const side = options.side ?? "decode";
+  const rootSide = options.side ?? "decode";
   const onExcessProperty = options.onExcessProperty ?? "ignore";
 
   const nodes: Array<IRNode | undefined> = [];
-  const seen = new Map<RawEffectAST, NodeId>();
+  const decodeSeen = new Map<RawEffectAST, NodeId>();
+  const typeSeen = new Map<RawEffectAST, NodeId>();
 
   function alloc(node: IRNode): NodeId {
     const id = nodes.length;
@@ -829,7 +865,8 @@ export function extractEffectIR(
     return id;
   }
 
-  function visit(ast: RawEffectAST, path: string): NodeId {
+  function visit(ast: RawEffectAST, path: string, curSide: "decode" | "type" = rootSide): NodeId {
+    const seen = curSide === "type" ? typeSeen : decodeSeen;
     const existing = seen.get(ast);
     if (existing !== undefined) return existing;
 
@@ -850,22 +887,26 @@ export function extractEffectIR(
         if (nodes.length - 1 === id) nodes.pop();
         return existingTarget;
       }
-      const node = buildNode(target, path, id);
+      const node = buildNode(target, path, id, curSide);
       nodes[id] = node;
       return id;
     }
 
     const id = reserve();
     seen.set(ast, id);
-    const node = buildNode(ast, path, id);
+    const node = buildNode(ast, path, id, curSide);
     nodes[id] = node;
     return id;
   }
 
-  function buildRefinementChain(ast: RawEffectAST, path: string): IRNode {
+  function buildRefinementChain(
+    ast: RawEffectAST,
+    path: string,
+    curSide: "decode" | "type",
+  ): IRNode {
     const chain: RawEffectAST[] = [];
     let base: RawEffectAST = ast;
-    while (base._tag === "Refinement" || (side === "type" && base._tag === "Transformation")) {
+    while (base._tag === "Refinement" || (curSide === "type" && base._tag === "Transformation")) {
       if (base._tag === "Refinement") {
         chain.push(base);
         if (!base.from) fail(path, "malformed Refinement AST (missing from)");
@@ -940,7 +981,7 @@ export function extractEffectIR(
     }
 
     if (effectiveBase._tag === "TupleType") {
-      const baseNode = buildTupleType(effectiveBase, path);
+      const baseNode = buildTupleType(effectiveBase, path, curSide);
       if (baseNode.kind === "array") {
         const checks: LengthCheckIR[] = [...baseNode.checks];
         for (const ref of chain) {
@@ -961,8 +1002,8 @@ export function extractEffectIR(
 
     // Refinement layered on top of a Transformation (e.g. Schema.Date = DateFromString.pipe(validDate()),
     // Schema.FiniteFromString = NumberFromString.pipe(finite()), Schema.Trim.pipe(minLength(1)))
-    if (side === "decode" && base._tag === "Transformation") {
-      const inId = visit(base, `${path}(from)`);
+    if (curSide === "decode" && base._tag === "Transformation") {
+      const inId = visit(base, `${path}(from)`, curSide);
       const inNode = nodes[inId];
       const outBase = unwrapTypeAST(base);
 
@@ -1046,7 +1087,11 @@ export function extractEffectIR(
     return cur;
   }
 
-  function buildTupleType(ast: RawEffectAST, path: string): IRNode {
+  function buildTupleType(
+    ast: RawEffectAST,
+    path: string,
+    curSide: "decode" | "type",
+  ): IRNode {
     const elements = ast.elements ?? [];
     const rest = ast.rest ?? [];
 
@@ -1057,7 +1102,7 @@ export function extractEffectIR(
     if (elements.length === 0 && rest.length === 1) {
       const restItem = rest[0];
       if (!restItem) fail(path, "malformed TupleType rest");
-      return { kind: "array", element: visit(restItem.type, `${path}[]`), checks: [] };
+      return { kind: "array", element: visit(restItem.type, `${path}[]`, curSide), checks: [] };
     }
 
     if (
@@ -1070,7 +1115,7 @@ export function extractEffectIR(
     ) {
       return {
         kind: "array",
-        element: visit(rest[0].type, `${path}[]`),
+        element: visit(rest[0].type, `${path}[]`, curSide),
         checks: [{ kind: "min_length", min: 1 }],
       };
     }
@@ -1080,13 +1125,13 @@ export function extractEffectIR(
     for (const [i, el] of elements.entries()) {
       if (el.isOptional) {
         seenOptional = true;
-        const inner = visit(el.type, `${path}[${i}]`);
+        const inner = visit(el.type, `${path}[${i}]`, curSide);
         items.push(alloc({ kind: "optional", inner, exact: true }));
       } else {
         if (seenOptional) {
           fail(path, "required tuple element after optional element is not supported AOT");
         }
-        items.push(visit(el.type, `${path}[${i}]`));
+        items.push(visit(el.type, `${path}[${i}]`, curSide));
       }
     }
 
@@ -1095,13 +1140,14 @@ export function extractEffectIR(
     }
 
     const restItem = rest[0];
-    const restId = restItem ? visit(restItem.type, `${path}[...rest]`) : null;
-    return { kind: "tuple", items, rest: restId };
+    const restId = restItem ? visit(restItem.type, `${path}[...rest]`, curSide) : null;
+    return { kind: "tuple", items, rest: restId, explicitOptionalOnly: true };
   }
 
   function buildTypeLiteral(
     ast: RawEffectAST,
     path: string,
+    curSide: "decode" | "type",
     propOverrides?: ReadonlyMap<string, NodeId>,
   ): IRNode {
     const pss = ast.propertySignatures ?? [];
@@ -1117,11 +1163,8 @@ export function extractEffectIR(
       if (ix.parameter._tag === "SymbolKeyword" || ix.parameter._tag === "UniqueSymbol") {
         fail(path, "symbol-keyed Effect Record is not supported AOT");
       }
-      if (onExcessProperty === "preserve" && ix.parameter._tag !== "StringKeyword") {
-        fail(path, "filtered Effect Record with onExcessProperty: 'preserve' is not supported AOT");
-      }
-      const keyId = visit(ix.parameter, `${path}.<key>`);
-      const valueId = visit(ix.type, `${path}.<value>`);
+      const keyId = visit(ix.parameter, `${path}.<key>`, curSide);
+      const valueId = visit(ix.type, `${path}.<value>`, curSide);
       return {
         kind: "record",
         key: keyId,
@@ -1129,7 +1172,9 @@ export function extractEffectIR(
         partial: false,
         requiredKeys: null,
         looseObjectGuard: true,
+        validateProtoKey: true,
         skipInvalidKeys: onExcessProperty === "ignore",
+        preserveInvalidKeys: onExcessProperty === "preserve",
       };
     }
 
@@ -1146,7 +1191,11 @@ export function extractEffectIR(
             ? { kind: "loose" }
             : { kind: "strip" };
     } else if (iss.length === 1 && iss[0]?.parameter._tag === "StringKeyword") {
-      mode = { kind: "catchall", schema: visit(iss[0].type, `${path}.<rest>`) };
+      mode = {
+        kind: "catchall",
+        schema: visit(iss[0].type, `${path}.<rest>`, curSide),
+        validateDeclaredProps: true,
+      };
     } else {
       fail(
         path,
@@ -1173,14 +1222,16 @@ export function extractEffectIR(
           properties.push({ key, schema: alloc({ kind: "optional", inner }) });
         } else if (astAllowsUndefined(ps.type)) {
           const stripped = stripNullAndUndefinedFromAST(ps.type, false, true);
-          const inner = stripped ? visit(stripped, propPath) : alloc({ kind: "undefined" });
+          const inner = stripped
+            ? visit(stripped, propPath, curSide)
+            : alloc({ kind: "undefined" });
           properties.push({ key, schema: alloc({ kind: "optional", inner }) });
         } else {
-          const inner = visit(ps.type, propPath);
+          const inner = visit(ps.type, propPath, curSide);
           properties.push({ key, schema: alloc({ kind: "optional", inner, exact: true }) });
         }
       } else {
-        properties.push({ key, schema: visit(ps.type, propPath) });
+        properties.push({ key, schema: visit(ps.type, propPath, curSide) });
       }
     }
 
@@ -1188,9 +1239,83 @@ export function extractEffectIR(
       kind: "object",
       mode,
       properties,
+      ownKeysOnly: true,
+      includeNonEnumOwnKeys: true,
+      validateDeclaredProto: true,
       optionalOwnKeysOnly: true,
-      allowMissingUndefinedRequired: true,
+      allowMissingUndefinedRequired: curSide === "decode",
     };
+  }
+
+  function buildTypeLiteralTransformationTypeSide(ast: RawEffectAST, path: string): IRNode {
+    const from = ast.from;
+    const to = ast.to;
+    const tr = ast.transformation;
+    if (
+      !from ||
+      !to ||
+      from._tag !== "TypeLiteral" ||
+      to._tag !== "TypeLiteral" ||
+      !tr?.propertySignatureTransformations
+    ) {
+      fail(path, "malformed TypeLiteralTransformation AST");
+    }
+
+    const toMap = new Map<string, RawPropertySignature>();
+    for (const ps of to.propertySignatures ?? []) {
+      if (typeof ps.name !== "string") {
+        fail(path, `symbol property '${String(ps.name)}' is not supported AOT`);
+      }
+      toMap.set(ps.name, ps);
+    }
+
+    const pstSet = new Set<string>();
+    for (const pst of tr.propertySignatureTransformations) {
+      if (typeof pst.from !== "string" || pst.from !== pst.to) {
+        fail(path, "property key renaming (Schema.fromKey) is not supported AOT");
+      }
+      pstSet.add(pst.from);
+    }
+
+    // Build Type-side property overrides from `ast.from` (preserving original Suspend object identity!)
+    // combined with `ast.to`'s optionality and stripped null/undefined wrappers.
+    const overrides = new Map<string, NodeId>();
+    for (const fromPs of from.propertySignatures ?? []) {
+      if (typeof fromPs.name !== "string") {
+        fail(path, `symbol property '${String(fromPs.name)}' is not supported AOT`);
+      }
+      const key = fromPs.name;
+      const toPs = toMap.get(key);
+      if (!toPs) fail(`${path}.${key}`, "malformed property signature transformation");
+      const propPath = `${path}.${key}`;
+
+      if (!pstSet.has(key)) continue;
+
+      const stripNull = astAllowsNull(fromPs.type) && !astAllowsNull(toPs.type);
+      const stripUndef = astAllowsUndefined(fromPs.type) && !astAllowsUndefined(toPs.type);
+      const stripped = stripNullAndUndefinedFromAST(fromPs.type, stripNull, stripUndef);
+      const innerAst = stripped ?? toPs.type;
+
+      if (toPs.isOptional) {
+        if (innerAst._tag === "UndefinedKeyword") {
+          const inner = alloc({ kind: "undefined" });
+          overrides.set(key, alloc({ kind: "optional", inner }));
+        } else if (astAllowsUndefined(toPs.type)) {
+          const withoutUndef = stripNullAndUndefinedFromAST(innerAst, false, true);
+          const inner = withoutUndef
+            ? visit(withoutUndef, propPath, "type")
+            : alloc({ kind: "undefined" });
+          overrides.set(key, alloc({ kind: "optional", inner }));
+        } else {
+          const inner = visit(innerAst, propPath, "type");
+          overrides.set(key, alloc({ kind: "optional", inner, exact: true }));
+        }
+      } else {
+        overrides.set(key, visit(innerAst, propPath, "type"));
+      }
+    }
+
+    return buildTypeLiteral(from, path, "type", overrides);
   }
 
   function buildTypeLiteralTransformation(ast: RawEffectAST, path: string): IRNode {
@@ -1211,6 +1336,9 @@ export function extractEffectIR(
     for (const ps of from.propertySignatures ?? []) {
       if (typeof ps.name !== "string") {
         fail(path, `symbol property '${String(ps.name)}' is not supported AOT`);
+      }
+      if (ps.name === "__proto__") {
+        fail(path, 'declared "__proto__" property on TypeLiteralTransformation is not supported AOT');
       }
       fromMap.set(ps.name, ps);
     }
@@ -1238,7 +1366,7 @@ export function extractEffectIR(
 
       if (classified.kind === "omit_null") {
         const stripped = stripNullAndUndefinedFromAST(fromPs.type, true, !classified.exact);
-        const innerId = stripped ? visit(stripped, propPath) : alloc({ kind: "never" });
+        const innerId = stripped ? visit(stripped, propPath, "decode") : alloc({ kind: "never" });
         overrides.set(
           key,
           alloc({
@@ -1254,7 +1382,7 @@ export function extractEffectIR(
           classified.nullAsDefault,
           !classified.exact,
         );
-        const innerId = stripped ? visit(stripped, propPath) : alloc({ kind: "never" });
+        const innerId = stripped ? visit(stripped, propPath, "decode") : alloc({ kind: "never" });
         const defId = alloc({
           kind: "default",
           inner: innerId,
@@ -1264,7 +1392,7 @@ export function extractEffectIR(
         });
         // Validate defaulted value against `to` type when `from` had a transformation
         if (stripped && stripped._tag === "Transformation") {
-          const outId = visitTypeOnly(toPs.type, propPath);
+          const outId = visit(stripped, propPath, "type");
           overrides.set(key, alloc({ kind: "pipe", in: defId, out: outId }));
         } else {
           overrides.set(key, defId);
@@ -1272,17 +1400,34 @@ export function extractEffectIR(
       }
     }
 
-    return buildTypeLiteral(from, path, overrides);
-  }
-
-  function visitTypeOnly(ast: RawEffectAST, path: string): NodeId {
-    if (ast._tag === "Transformation" && ast.to) {
-      return visitTypeOnly(ast.to, path);
+    const fromNode = buildTypeLiteral(from, path, "decode", overrides);
+    // When TypeLiteralTransformation also carries an index signature (e.g. Struct(fields, Record(...))),
+    // Effect validates the post-transformation output (including defaulted properties!) against `to`'s index signature.
+    const fromIss = from.indexSignatures ?? [];
+    if (fromIss.length === 1 && fromIss[0]?.parameter._tag === "StringKeyword") {
+      const inId = alloc(fromNode);
+      const keyId = alloc({ kind: "string", coerce: false, checks: [], lengthUnit: "utf16" });
+      const valId = visit(fromIss[0].type, `${path}.<rest>`, "type");
+      const outId = alloc({
+        kind: "record",
+        key: keyId,
+        value: valId,
+        partial: false,
+        requiredKeys: null,
+        looseObjectGuard: true,
+        validateProtoKey: true,
+      });
+      return { kind: "pipe", in: inId, out: outId };
     }
-    return visit(ast, path);
+    return fromNode;
   }
 
-  function buildNode(ast: RawEffectAST, path: string, _reservedId: NodeId): IRNode {
+  function buildNode(
+    ast: RawEffectAST,
+    path: string,
+    _reservedId: NodeId,
+    curSide: "decode" | "type",
+  ): IRNode {
     switch (ast._tag) {
       case "StringKeyword":
         return { kind: "string", coerce: false, checks: [], lengthUnit: "utf16" };
@@ -1332,15 +1477,15 @@ export function extractEffectIR(
       }
 
       case "TypeLiteral":
-        return buildTypeLiteral(ast, path);
+        return buildTypeLiteral(ast, path, curSide);
 
       case "TupleType":
-        return buildTupleType(ast, path);
+        return buildTupleType(ast, path, curSide);
 
       case "Union": {
         const types = ast.types ?? [];
         if (types.length === 0) return { kind: "never" };
-        if (types.length === 1 && types[0]) return buildNode(types[0], path, _reservedId);
+        if (types.length === 1 && types[0]) return buildNode(types[0], path, _reservedId, curSide);
 
         // Collapse Union of pure primitive literals (e.g. Schema.Literal("a", "b", 1))
         const litVals: PrimitiveLiteral[] = [];
@@ -1363,34 +1508,37 @@ export function extractEffectIR(
           const t1 = types[1];
           if (t0 && t1) {
             if (t0._tag === "Literal" && t0.literal === null && t1._tag !== "Literal") {
-              return { kind: "nullable", inner: visit(t1, path) };
+              return { kind: "nullable", inner: visit(t1, path, curSide) };
             }
             if (t1._tag === "Literal" && t1.literal === null && t0._tag !== "Literal") {
-              return { kind: "nullable", inner: visit(t0, path) };
+              return { kind: "nullable", inner: visit(t0, path, curSide) };
             }
           }
         }
 
-        const optionIds = types.map((t, i) => visit(t, `${path}|[${i}]`));
+        const optionIds = types.map((t, i) => visit(t, `${path}|[${i}]`, curSide));
         const discriminator = tryBuildDiscriminator(nodes, optionIds);
         return { kind: "union", options: optionIds, discriminator };
       }
 
       case "Refinement":
-        return buildRefinementChain(ast, path);
+        return buildRefinementChain(ast, path, curSide);
 
       case "Transformation": {
-        if (side === "type") {
+        if (curSide === "type") {
+          if (ast.transformation?._tag === "TypeLiteralTransformation") {
+            return buildTypeLiteralTransformationTypeSide(ast, path);
+          }
           if (!ast.to) fail(path, "malformed Transformation AST (missing to)");
-          return buildNode(ast.to, path, _reservedId);
+          return buildNode(ast.to, path, _reservedId, curSide);
         }
         const tr = ast.transformation;
         if (!tr) fail(path, "malformed Transformation AST (missing transformation)");
         switch (tr._tag) {
           case "ComposeTransformation": {
             if (!ast.from || !ast.to) fail(path, "malformed ComposeTransformation");
-            const inId = visit(ast.from, `${path}(in)`);
-            const outId = visit(ast.to, `${path}(out)`);
+            const inId = visit(ast.from, `${path}(in)`, curSide);
+            const outId = visit(ast.to, `${path}(out)`, curSide);
             return { kind: "pipe", in: inId, out: outId };
           }
           case "TypeLiteralTransformation":
@@ -1410,13 +1558,13 @@ export function extractEffectIR(
         const tcTag = getObjProp(tc, "_tag");
         const params = ast.typeParameters ?? [];
         if (tcTag === "ReadonlySet" && params.length === 1 && params[0]) {
-          return { kind: "set", value: visit(params[0], `${path}<set>`), checks: [] };
+          return { kind: "set", value: visit(params[0], `${path}<set>`, curSide), checks: [] };
         }
         if (tcTag === "ReadonlyMap" && params.length === 2 && params[0] && params[1]) {
           return {
             kind: "map",
-            key: visit(params[0], `${path}<key>`),
-            value: visit(params[1], `${path}<value>`),
+            key: visit(params[0], `${path}<key>`, curSide),
+            value: visit(params[1], `${path}<value>`, curSide),
             checks: [],
           };
         }
@@ -1432,7 +1580,7 @@ export function extractEffectIR(
     }
   }
 
-  const rootId = visit(rootAst, "$");
+  const rootId = visit(rootAst, "$", rootSide);
   return finalizeIR(rootId, nodes);
 }
 

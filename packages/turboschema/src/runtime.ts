@@ -19,6 +19,7 @@ export {
   _checkUrl,
   _checkUrlRaw,
   _codePointLength,
+  _effectRemainder,
   _errMsg,
   _errPath,
   _fail,

@@ -356,6 +356,9 @@ class ParseEmitter {
             case "multiple_of":
               if (c.exact) {
                 lines.push(`${indent}if (${vVar} % ${jsPrimitive(c.value)} !== 0) ${this.failStmt(`"expected multiple of ${c.value}"`, propSegExpr)}`);
+              } else if (c.decimalFixed) {
+                this.runtimeImports.add("_effectRemainder");
+                lines.push(`${indent}if (_effectRemainder(${vVar}, ${jsPrimitive(c.value)}) !== 0) ${this.failStmt(`"expected multiple of ${c.value}"`, propSegExpr)}`);
               } else {
                 this.runtimeImports.add("_floatSafeRemainder");
                 lines.push(`${indent}if (_floatSafeRemainder(${vVar}, ${jsPrimitive(c.value)}) !== 0) ${this.failStmt(`"expected multiple of ${c.value}"`, propSegExpr)}`);
@@ -441,12 +444,13 @@ class ParseEmitter {
     }
 
     // Zod v4 deliberately skips "__proto__" in the shape loop (never validated, never copied),
-    // while Valibot validates declared "__proto__" entries (without copying own "__proto__").
-    const activeProps = node.ownExtraKeys
+    // while Valibot and Effect validate declared "__proto__" entries (without copying own "__proto__").
+    const validateProto = node.ownExtraKeys === true || node.validateDeclaredProto === true;
+    const activeProps = validateProto
       ? node.properties
       : node.properties.filter((p) => p.key !== "__proto__");
     const assignProp = (objVar: string, key: string, valExpr: string): string => {
-      if (node.ownExtraKeys && key === "__proto__") return "";
+      if (validateProto && key === "__proto__") return "";
       if (node.omitUndefinedProps) {
         return `if (${valExpr} !== undefined) { ${jsPropAssign(objVar, key, valExpr)} }`;
       }
@@ -528,12 +532,16 @@ class ParseEmitter {
       }
 
       // Fast path 1: required (`optin === undefined`), non-proto key, pure inlineable leaf rejecting undefined
+      const reqOwnCheck = node.optionalOwnKeysOnly === true && !node.allowMissingUndefinedRequired;
       const inlineLines =
         optin === undefined && !protoKey && !acceptsUndef
           ? this.tryEmitInlineLeaf(prop.schema, fVar, "  ", segLit)
           : null;
 
       if (inlineLines) {
+        if (reqOwnCheck) {
+          lines.push(`  if (!Object.hasOwn(v, ${keyLit})) { _fail("missing required key"); return _prop(${segLit}); }`);
+        }
         lines.push(`  const ${fVar} = ${readExpr};`);
         lines.push(...inlineLines);
         if (trackPresentCount) lines.push(`  _kn++;`);
@@ -574,6 +582,9 @@ class ParseEmitter {
 
       // Fast path 3: required non-proto key rejecting undefined, calling sub-parser
       if (optin === undefined && !protoKey && !acceptsUndef) {
+        if (reqOwnCheck) {
+          lines.push(`  if (!Object.hasOwn(v, ${keyLit})) { _fail("missing required key"); return _prop(${segLit}); }`);
+        }
         lines.push(`  const _i${idx} = ${readExpr};`);
         lines.push(`  const ${fVar} = ${this.callFn(prop.schema)}(_i${idx});`);
         lines.push(`  if (${fVar} === _ERR) return _prop(${segLit});`);
@@ -592,9 +603,10 @@ class ParseEmitter {
         lines.push(`  let ${fVar}; let ${pVar} = false;`);
       }
       if (optin === undefined) {
-        // Required key: MUST be present via `key in v` (unless allowMissingUndefinedRequired)
+        // Required key: MUST be present via `key in v` (or `Object.hasOwn` for Effect exact mode)
         if (!node.allowMissingUndefinedRequired) {
-          lines.push(`  if (!(${keyLit} in v)) { _fail("missing required key"); return _prop(${segLit}); }`);
+          const reqPresence = node.optionalOwnKeysOnly ? `Object.hasOwn(v, ${keyLit})` : `${keyLit} in v`;
+          lines.push(`  if (!(${reqPresence})) { _fail("missing required key"); return _prop(${segLit}); }`);
         }
         if (needsSubValTracking) lines.push(`  ${pVar} = true;`);
         if (trackPresentCount) {
@@ -763,7 +775,15 @@ class ParseEmitter {
     if (needsInhFlag) zeroCopyGuardParts.push(`!_inh`);
     if (needsSubValTracking) zeroCopyGuardParts.push(`!_ch`);
 
-    const extraKeyLoop = node.ownKeysOnly ? `for (const _k of Object.keys(v))` : `for (const _k in v)`;
+    const extraKeyLoop = node.includeNonEnumOwnKeys
+      ? `for (const _k of Object.getOwnPropertyNames(v))`
+      : node.ownKeysOnly
+        ? `for (const _k of Object.keys(v))`
+        : `for (const _k in v)`;
+    const catchallKeyLoop =
+      effectiveMode.kind === "catchall" && effectiveMode.validateDeclaredProps
+        ? `for (const _k of Object.keys(v))`
+        : extraKeyLoop;
     const extraKeySkipExpr = (kVar: string): string => {
       if (node.ownExtraKeys) {
         return `Object.hasOwn(v, ${kVar}) && !${ks}.has(${kVar}) && ${kVar} !== "__proto__" && ${kVar} !== "constructor" && ${kVar} !== "prototype"`;
@@ -837,6 +857,9 @@ class ParseEmitter {
         lines.push(`  return _o;`);
       } else {
         addOwnExtraZeroCopyGuards();
+        if (node.includeNonEnumOwnKeys) {
+          zeroCopyGuardParts.push(`Object.getOwnPropertyNames(v).length === Object.keys(v).length`);
+        }
         lines.push(`  const _pr = Object.getPrototypeOf(v);`);
         lines.push(`  if (${zeroCopyGuardParts.join(" && ")}) return v;`);
         lines.push(`  const _m = {};`);
@@ -847,7 +870,34 @@ class ParseEmitter {
         lines.push(`  return _m;`);
       }
     } else if (effectiveMode.kind === "catchall") {
-      if (needsOutputObj) {
+      if (effectiveMode.validateDeclaredProps) {
+        if (needsOutputObj) {
+          lines.push(`  ${catchallKeyLoop} {`);
+          lines.push(`    const _cr = ${this.callFn(effectiveMode.schema)}(v[_k]);`);
+          lines.push(`    if (_cr === _ERR) return _prop("." + _k);`);
+          lines.push(`    if (!${ks}.has(_k) && _k !== "__proto__") _o[_k] = _cr;`);
+          lines.push(`  }`);
+          lines.push(`  return _o;`);
+        } else {
+          lines.push(`  let _cm = null;`);
+          lines.push(`  ${catchallKeyLoop} {`);
+          lines.push(`    const _cv = v[_k];`);
+          lines.push(`    const _cr = ${this.callFn(effectiveMode.schema)}(_cv);`);
+          lines.push(`    if (_cr === _ERR) return _prop("." + _k);`);
+          lines.push(`    if (!${ks}.has(_k) && _k !== "__proto__" && _cr !== _cv) { if (_cm === null) _cm = new Map(); _cm.set(_k, _cr); }`);
+          lines.push(`  }`);
+          zeroCopyGuardParts.push(`_cm === null`);
+          addOwnExtraZeroCopyGuards();
+          lines.push(`  const _pr = Object.getPrototypeOf(v);`);
+          lines.push(`  if (${zeroCopyGuardParts.join(" && ")}) return v;`);
+          lines.push(`  const _m = {};`);
+          emitMaterializeProps("_m");
+          lines.push(`  ${catchallKeyLoop} {`);
+          lines.push(`    if (!${ks}.has(_k) && _k !== "__proto__") _m[_k] = _cm !== null && _cm.has(_k) ? _cm.get(_k) : v[_k];`);
+          lines.push(`  }`);
+          lines.push(`  return _m;`);
+        }
+      } else if (needsOutputObj) {
         lines.push(`  ${extraKeyLoop} {`);
         lines.push(`    if (${extraKeySkipExpr("_k")}) {`);
         lines.push(`      const _cr = ${this.callFn(effectiveMode.schema)}(v[_k]);`);
@@ -1118,7 +1168,10 @@ class ParseEmitter {
         if (!node.exactLength) {
           for (let i = node.items.length - 1; i >= 0; i--) {
             const itemId = node.items[i];
-            if (itemId !== undefined && this.ir.optin[itemId] !== undefined) {
+            const isOpt = node.explicitOptionalOnly
+              ? itemId !== undefined && this.ir.nodes[itemId]?.kind === "optional"
+              : itemId !== undefined && this.ir.optin[itemId] !== undefined;
+            if (isOpt) {
               optinStart = i;
             } else {
               break;
@@ -1129,7 +1182,10 @@ class ParseEmitter {
         if (!node.exactLength) {
           for (let i = node.items.length - 1; i >= 0; i--) {
             const itemId = node.items[i];
-            if (itemId !== undefined && this.ir.optout[itemId] === "optional") {
+            const isOpt = node.explicitOptionalOnly
+              ? itemId !== undefined && this.ir.nodes[itemId]?.kind === "optional"
+              : itemId !== undefined && this.ir.optout[itemId] === "optional";
+            if (isOpt) {
               optoutStart = i;
             } else {
               break;
@@ -1138,6 +1194,7 @@ class ParseEmitter {
         }
 
         const restCanShorten =
+          !node.explicitOptionalOnly &&
           node.rest !== null &&
           node.items.some((itemId) => mayAcceptUndefined(this.ir.nodes, itemId));
 
@@ -1323,25 +1380,45 @@ class ParseEmitter {
           const allowNumKeyCoerce = !node.skipProtoKeys && !node.looseObjectGuard;
           if (allowNumKeyCoerce) this.usesNumKeyRegex = true;
           const skipBadKey = nonStrict || node.skipInvalidKeys === true;
+          const preserveBadKey = !nonStrict && node.preserveInvalidKeys === true;
+          const validateProto = node.validateProtoKey === true;
           const isBlocked = (kVar: string): string =>
             node.skipProtoKeys
               ? `${kVar} === "__proto__" || ${kVar} === "constructor" || ${kVar} === "prototype"`
               : `${kVar} === "__proto__"`;
           if (mut || nonStrict) {
             lines.push(`  const _o = {};`);
+            if (validateProto && !skipBadKey) {
+              lines.push(`  for (const _k of Object.getOwnPropertyNames(v)) {`);
+              lines.push(`    if (Object.prototype.propertyIsEnumerable.call(v, _k)) continue;`);
+              lines.push(`    if (${this.callFn(node.key)}(_k) === _ERR) {`);
+              if (preserveBadKey) {
+                lines.push(`      if (_k !== "__proto__") _o[_k] = v[_k];`);
+              } else {
+                lines.push(`      return _prop("." + _k);`);
+              }
+              lines.push(`    }`);
+              lines.push(`  }`);
+            }
             lines.push(`  for (const _k of Object.keys(v)) {`);
-            lines.push(`    if (${isBlocked("_k")}) continue;`);
+            if (!validateProto) {
+              lines.push(`    if (${isBlocked("_k")}) continue;`);
+            }
             lines.push(`    let _kr = ${this.callFn(node.key)}(_k);`);
             if (allowNumKeyCoerce) {
               lines.push(`    if (_kr === _ERR && _NUM_KEY_RE.test(_k)) _kr = ${this.callFn(node.key)}(Number(_k));`);
             }
-            lines.push(
-              skipBadKey
-                ? `    if (_kr === _ERR) continue;`
-                : `    if (_kr === _ERR) return _prop("." + _k);`,
-            );
+            if (preserveBadKey) {
+              lines.push(`    if (_kr === _ERR) { if (_k !== "__proto__") _o[_k] = v[_k]; continue; }`);
+            } else {
+              lines.push(
+                skipBadKey
+                  ? `    if (_kr === _ERR) continue;`
+                  : `    if (_kr === _ERR) return _prop("." + _k);`,
+              );
+            }
             lines.push(`    const _ok = String(_kr);`);
-            if (!node.skipProtoKeys) {
+            if (!node.skipProtoKeys && !validateProto) {
               lines.push(`    if (${isBlocked("_ok")}) continue;`);
             }
             lines.push(`    const _vr = ${this.callFn(node.value)}(v[_k]);`);
@@ -1350,17 +1427,25 @@ class ParseEmitter {
             lines.push(`  }`);
             lines.push(`  return _o;`);
           } else {
+            if (validateProto && !skipBadKey) {
+              lines.push(`  for (const _k of Object.getOwnPropertyNames(v)) {`);
+              lines.push(`    if (Object.prototype.propertyIsEnumerable.call(v, _k)) continue;`);
+              lines.push(`    if (${this.callFn(node.key)}(_k) === _ERR) return _prop("." + _k);`);
+              lines.push(`  }`);
+            }
             lines.push(`  let _skip = false;`);
             lines.push(`  let _cm = null;`);
             lines.push(`  for (const _k of Object.keys(v)) {`);
-            lines.push(`    if (${isBlocked("_k")}) { _skip = true; continue; }`);
+            if (!validateProto) {
+              lines.push(`    if (${isBlocked("_k")}) { _skip = true; continue; }`);
+            }
             lines.push(`    let _kr = ${this.callFn(node.key)}(_k);`);
             if (allowNumKeyCoerce) {
               lines.push(`    if (_kr === _ERR && _NUM_KEY_RE.test(_k)) _kr = ${this.callFn(node.key)}(Number(_k));`);
             }
             lines.push(`    if (_kr === _ERR) return _prop("." + _k);`);
             lines.push(`    const _ok = String(_kr);`);
-            if (!node.skipProtoKeys) {
+            if (!node.skipProtoKeys && !validateProto) {
               lines.push(`    if (${isBlocked("_ok")}) { _skip = true; continue; }`);
             }
             lines.push(`    const _iv = v[_k];`);

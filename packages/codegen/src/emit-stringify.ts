@@ -455,6 +455,10 @@ export function emitStringifierModule(ir: CompiledIR, options: EmitStringifyOpti
         break;
       }
       case "record": {
+        if (node.preserveInvalidKeys) {
+          lines.push(`  return JSON.stringify(v);`);
+          break;
+        }
         markStr();
         const valExpr = emitInlineExpr(ir.nodes, node.value, "_rv", markStr, markCalled);
         const mayOmitVal = canOmitInObject(ir.nodes, node.value);

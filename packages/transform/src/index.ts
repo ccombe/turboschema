@@ -29,6 +29,18 @@ import {
   type ParserResultStyle,
 } from "@turboschema/codegen";
 import { TurboSchemaCompileError, type CompiledIR } from "@turboschema/ir";
+import {
+  applyTextEdits,
+  collectBindingNames,
+  collectBlockDeclaredNames,
+  collectRemainingRefOwners,
+  collectSchemaImportBindings,
+  extendLexicalScope,
+  isExecutionCall,
+  isPureSchemaExpr,
+  pickLocalVarPrefix,
+  type TextEdit,
+} from "./ast-helpers.ts";
 
 export interface ExtractOptions {
   readonly side?: "decode" | "type";
@@ -202,95 +214,6 @@ interface MacroCallSite {
   readonly argNode: ts.Expression;
   readonly target: CompileTarget;
   readonly packageName: string;
-}
-
-interface TextEdit {
-  readonly start: number;
-  readonly end: number;
-  readonly replacement: string;
-}
-
-function collectBindingNames(name: ts.BindingName, out: Set<string>): void {
-  if (ts.isIdentifier(name)) {
-    out.add(name.text);
-  } else if (ts.isObjectBindingPattern(name) || ts.isArrayBindingPattern(name)) {
-    for (const el of name.elements) {
-      if (ts.isBindingElement(el)) collectBindingNames(el.name, out);
-    }
-  }
-}
-
-function collectBlockDeclaredNames(stmts: ts.NodeArray<ts.Statement>, out: Set<string>): void {
-  for (const stmt of stmts) {
-    if (ts.isVariableStatement(stmt)) {
-      for (const decl of stmt.declarationList.declarations) {
-        collectBindingNames(decl.name, out);
-      }
-    } else if (
-      (ts.isFunctionDeclaration(stmt) || ts.isClassDeclaration(stmt) || ts.isEnumDeclaration(stmt)) &&
-      stmt.name
-    ) {
-      out.add(stmt.name.text);
-    }
-  }
-}
-
-/**
- * Returns the lexical scope inside `node`, adding any parameters or local declarations
- * introduced by function/method bodies, blocks, catch clauses, for-loops, and switch case blocks.
- */
-function extendLexicalScope(
-  node: ts.Node,
-  scope: ReadonlySet<string>,
-  sf?: ts.SourceFile,
-): ReadonlySet<string> {
-  if (
-    ts.isArrowFunction(node) ||
-    ts.isFunctionExpression(node) ||
-    ts.isFunctionDeclaration(node) ||
-    ts.isMethodDeclaration(node) ||
-    ts.isConstructorDeclaration(node) ||
-    ts.isGetAccessorDeclaration(node) ||
-    ts.isSetAccessorDeclaration(node)
-  ) {
-    const added = new Set<string>(scope);
-    if (
-      (ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node)) &&
-      node.name &&
-      (!sf || node.parent !== sf)
-    ) {
-      added.add(node.name.text);
-    }
-    for (const param of node.parameters) collectBindingNames(param.name, added);
-    return added;
-  }
-  if (ts.isBlock(node)) {
-    const added = new Set<string>(scope);
-    collectBlockDeclaredNames(node.statements, added);
-    return added;
-  }
-  if (ts.isCaseBlock(node)) {
-    const added = new Set<string>(scope);
-    for (const clause of node.clauses) {
-      collectBlockDeclaredNames(clause.statements, added);
-    }
-    return added;
-  }
-  if (ts.isCatchClause(node) && node.variableDeclaration) {
-    const added = new Set<string>(scope);
-    collectBindingNames(node.variableDeclaration.name, added);
-    return added;
-  }
-  if (
-    (ts.isForStatement(node) || ts.isForInStatement(node) || ts.isForOfStatement(node)) &&
-    node.initializer &&
-    ts.isVariableDeclarationList(node.initializer)
-  ) {
-    const added = new Set<string>(scope);
-    for (const decl of node.initializer.declarations) collectBindingNames(decl.name, added);
-    return added;
-  }
-  return scope;
 }
 
 function findMacroImports(
@@ -633,239 +556,6 @@ async function evaluateSchemaSlice(
   } finally {
     await rm(outFile, { force: true }).catch(() => {});
   }
-}
-
-/**
- * Counts remaining identifier references outside the replaced call-site spans
- * so we can safely prune dead local schema bindings and dead schema/zod imports.
- */
-function collectRemainingRefs(
-  sf: ts.SourceFile,
-  excludedSpans: ReadonlyArray<{ start: number; end: number }>,
-  prunedStmts: Set<ts.Statement>,
-): Set<string> {
-  const refs = new Set<string>();
-
-  function isExcluded(node: ts.Node): boolean {
-    const start = node.getStart(sf);
-    const end = node.getEnd();
-    return excludedSpans.some((s) => start >= s.start && end <= s.end);
-  }
-
-  function walk(node: ts.Node, scope: ReadonlySet<string>): void {
-    if (ts.isStatement(node) && prunedStmts.has(node)) return;
-    if (ts.isImportDeclaration(node)) return;
-    if (ts.isTypeNode(node)) return;
-    if (isExcluded(node)) return;
-
-    if (ts.isParameter(node)) {
-      // Traverse parameter default initializer only (not parameter binding name)
-      if (node.initializer) walk(node.initializer, scope);
-      return;
-    }
-    if (ts.isVariableDeclaration(node)) {
-      // Traverse variable initializer (and default values in destructuring patterns, not bound names)
-      if (node.initializer) walk(node.initializer, scope);
-      return;
-    }
-
-    if (ts.isIdentifier(node)) {
-      const parent = node.parent;
-      if (
-        parent &&
-        ((ts.isPropertyAccessExpression(parent) && parent.name === node) ||
-          (ts.isPropertyAssignment(parent) && parent.name === node) ||
-          (ts.isMethodDeclaration(parent) && parent.name === node) ||
-          (ts.isBindingElement(parent) && parent.propertyName === node) ||
-          (ts.isVariableDeclaration(parent) && parent.name === node) ||
-          (ts.isBindingElement(parent) && (parent.name === node || parent.propertyName === node)) ||
-          (ts.isFunctionDeclaration(parent) && parent.name === node) ||
-          (ts.isClassDeclaration(parent) && parent.name === node))
-      ) {
-        return;
-      }
-      if (!scope.has(node.text)) {
-        refs.add(node.text);
-      }
-      return;
-    }
-
-    const nextScope = extendLexicalScope(node, scope, sf);
-    ts.forEachChild(node, (child) => walk(child, nextScope));
-  }
-
-  walk(sf, new Set<string>());
-  return refs;
-}
-
-function collectSchemaImportBindings(
-  sf: ts.SourceFile,
-  schemaSpecifiers: ReadonlySet<string>,
-): Set<string> {
-  const names = new Set<string>();
-  for (const stmt of sf.statements) {
-    if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier)) continue;
-    if (!schemaSpecifiers.has(stmt.moduleSpecifier.text)) continue;
-    const clause = stmt.importClause;
-    if (!clause || clause.isTypeOnly) continue;
-    if (clause.name) names.add(clause.name.text);
-    if (clause.namedBindings) {
-      if (ts.isNamespaceImport(clause.namedBindings)) {
-        names.add(clause.namedBindings.name.text);
-      } else if (ts.isNamedImports(clause.namedBindings)) {
-        for (const el of clause.namedBindings.elements) {
-          if (!el.isTypeOnly) names.add(el.name.text);
-        }
-      }
-    }
-  }
-  return names;
-}
-
-function isPureSchemaArg(expr: ts.Expression, schemaBindings: ReadonlySet<string>): boolean {
-  if (
-    ts.isStringLiteral(expr) ||
-    ts.isNoSubstitutionTemplateLiteral(expr) ||
-    ts.isNumericLiteral(expr) ||
-    ts.isRegularExpressionLiteral(expr) ||
-    expr.kind === ts.SyntaxKind.TrueKeyword ||
-    expr.kind === ts.SyntaxKind.FalseKeyword ||
-    expr.kind === ts.SyntaxKind.NullKeyword ||
-    ts.isIdentifier(expr)
-  ) {
-    return true;
-  }
-  if (ts.isPrefixUnaryExpression(expr)) {
-    return isPureSchemaArg(expr.operand, schemaBindings);
-  }
-  if (ts.isParenthesizedExpression(expr)) {
-    return isPureSchemaArg(expr.expression, schemaBindings);
-  }
-  if (ts.isAsExpression(expr) || ts.isSatisfiesExpression(expr)) {
-    return isPureSchemaArg(expr.expression, schemaBindings);
-  }
-  if (ts.isPropertyAccessExpression(expr)) {
-    return isPureSchemaArg(expr.expression, schemaBindings);
-  }
-  if (ts.isArrayLiteralExpression(expr)) {
-    return expr.elements.every((el) =>
-      ts.isSpreadElement(el)
-        ? isPureSchemaArg(el.expression, schemaBindings)
-        : isPureSchemaArg(el, schemaBindings),
-    );
-  }
-  if (ts.isObjectLiteralExpression(expr)) {
-    return expr.properties.every((prop) => {
-      if (ts.isPropertyAssignment(prop)) return isPureSchemaArg(prop.initializer, schemaBindings);
-      if (ts.isShorthandPropertyAssignment(prop)) return true;
-      if (ts.isSpreadAssignment(prop)) return isPureSchemaArg(prop.expression, schemaBindings);
-      return false;
-    });
-  }
-  return isPureSchemaExpr(expr, schemaBindings);
-}
-
-/**
- * Runtime validation/execution methods that perform parsing or side effects
- * (throwing on invalid input) and therefore MUST NEVER be treated as pure
- * dead schema builder declarations or builder chain receivers.
- */
-const EXECUTION_METHOD_NAMES = new Set<string>([
-  "parse",
-  "safeParse",
-  "parseAsync",
-  "safeParseAsync",
-  "spa",
-  "decode",
-  "safeDecode",
-  "decodeAsync",
-  "safeDecodeAsync",
-  "encode",
-  "safeEncode",
-  "encodeAsync",
-  "safeEncodeAsync",
-  "is",
-  "assert",
-  "parser",
-  "safeParser",
-  "compile",
-  "compileJson",
-  "compileStringify",
-]);
-
-function isExecutionCall(
-  expr: ts.CallExpression,
-  extraExecNames?: ReadonlySet<string>,
-): boolean {
-  const callee = expr.expression;
-  if (ts.isPropertyAccessExpression(callee)) {
-    return EXECUTION_METHOD_NAMES.has(callee.name.text);
-  }
-  if (ts.isIdentifier(callee)) {
-    return (
-      EXECUTION_METHOD_NAMES.has(callee.text) ||
-      (extraExecNames !== undefined && extraExecNames.has(callee.text))
-    );
-  }
-  return false;
-}
-
-/**
- * Returns true iff `expr` is a pure schema builder call chain rooted in a
- * direct import from a registered schema library (e.g. `zod`, `valibot`),
- * with no arbitrary non-schema or runtime execution calls inside its arguments.
- */
-function isPureSchemaExpr(
-  expr: ts.Expression,
-  schemaBindings: ReadonlySet<string>,
-  extraExecNames?: ReadonlySet<string>,
-): boolean {
-  if (schemaBindings.size === 0) return false;
-  if (ts.isParenthesizedExpression(expr) || ts.isAsExpression(expr) || ts.isSatisfiesExpression(expr)) {
-    return isPureSchemaExpr(expr.expression, schemaBindings, extraExecNames);
-  }
-  if (ts.isPropertyAccessExpression(expr)) {
-    let base: ts.Expression = expr.expression;
-    while (ts.isPropertyAccessExpression(base)) {
-      base = base.expression;
-    }
-    if (ts.isIdentifier(base)) return schemaBindings.has(base.text);
-    return isPureSchemaExpr(base, schemaBindings);
-  }
-  if (!ts.isCallExpression(expr)) return false;
-  if (isExecutionCall(expr, extraExecNames)) return false;
-  if (!expr.arguments.every((arg) => isPureSchemaArg(arg, schemaBindings))) return false;
-
-  let callee: ts.Expression = expr.expression;
-  while (ts.isPropertyAccessExpression(callee)) {
-    callee = callee.expression;
-  }
-  if (ts.isIdentifier(callee)) return schemaBindings.has(callee.text);
-  return isPureSchemaExpr(callee, schemaBindings, extraExecNames);
-}
-
-function applyTextEdits(source: string, edits: TextEdit[]): string {
-  const sorted = [...edits].sort((a, b) => b.start - a.start || b.end - a.end);
-  let prevStart = source.length;
-  let out = source;
-  for (const edit of sorted) {
-    if (edit.end > prevStart) {
-      throw new Error(
-        `[turboschema] internal error: overlapping TextEdits [${edit.start}, ${edit.end}) and [${prevStart}, ...)`,
-      );
-    }
-    out = out.slice(0, edit.start) + edit.replacement + out.slice(edit.end);
-    prevStart = edit.start;
-  }
-  return out;
-}
-
-function pickLocalVarPrefix(sourceText: string): string {
-  let prefix = "__turboschema_";
-  while (sourceText.includes(prefix)) {
-    prefix = `_${prefix}`;
-  }
-  return prefix;
 }
 
 interface AutoCallSite {
@@ -2451,7 +2141,11 @@ export async function transformSource(
   let changed = true;
   while (changed) {
     changed = false;
-    const remaining = collectRemainingRefs(sf, excludedSpans, prunedStmts);
+    const refOwners = collectRemainingRefOwners(sf, excludedSpans, prunedStmts);
+    const isReferencedOutside = (name: string, owner: ts.Statement): boolean => {
+      const owners = refOwners.get(name);
+      return owners !== undefined && (owners.size > 1 || (owners.size === 1 && !owners.has(owner)));
+    };
 
     for (const stmt of sf.statements) {
       if (prunedStmts.has(stmt)) continue;
@@ -2473,7 +2167,7 @@ export async function transformSource(
         if (
           names.size > 0 &&
           Array.from(names).every(
-            (n) => (candidatePruneNames.has(n) || isPureDecl) && !remaining.has(n),
+            (n) => (candidatePruneNames.has(n) || isPureDecl) && !isReferencedOutside(n, stmt),
           )
         ) {
           prunedStmts.add(stmt);
@@ -2485,7 +2179,7 @@ export async function transformSource(
           Boolean(ts.getModifiers(stmt)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword));
         if (hasExport) continue;
         const name = stmt.name.text;
-        if (candidatePruneNames.has(name) && !remaining.has(name)) {
+        if (candidatePruneNames.has(name) && !isReferencedOutside(name, stmt)) {
           prunedStmts.add(stmt);
           changed = true;
         }
@@ -2507,7 +2201,7 @@ export async function transformSource(
         const isRelevantImport =
           prunableImportDecls.has(stmt) ||
           importedNames.some((n) => candidatePruneNames.has(n) || schemaBindings.has(n));
-        if (isRelevantImport && importedNames.every((n) => !remaining.has(n))) {
+        if (isRelevantImport && importedNames.every((n) => !refOwners.has(n))) {
           prunedStmts.add(stmt);
           changed = true;
         }

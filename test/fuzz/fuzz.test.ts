@@ -10,15 +10,24 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import * as Schema from "effect/Schema";
 import * as esbuild from "esbuild";
 import fc from "fast-check";
 import ts from "typescript";
 import * as v from "valibot";
 import { z } from "zod";
+import { compileEffectToCode } from "@turboschema/effect/extractor";
 import { TurboSchemaCompileError } from "@turboschema/ir";
 import { transformSource } from "@turboschema/transform";
 import { compileValibotToCode } from "@turboschema/valibot/extractor";
 import { runAutoModeFuzzCampaign } from "./auto.ts";
+import {
+  runEffectBundledAutoFuzz,
+  runEffectFuzzCampaign,
+  verifyEffectSchemaCase,
+  type AnyEffectSchema,
+  type ExcessMode,
+} from "./effect.ts";
 import { runFuzzCampaign, verifySchemaCase } from "./lib.ts";
 import { runValibotFuzzCampaign, verifyValibotSchemaCase } from "./valibot.ts";
 import { buildCompiledParser, buildCompiledStringifier } from "../helpers.ts";
@@ -167,6 +176,31 @@ describe("zod-opt randomized differential fuzzer", () => {
     });
     expect(failures).toEqual([]);
   }, 60_000);
+
+  test("random Effect v3 schemas (depth 2) match live effect/Schema across parser, type-side is, json, and stringify", async () => {
+    const failures = await runEffectFuzzCampaign({
+      schemaCount: 60,
+      inputsPerSchema: 40,
+      seed: 20260407,
+      maxDepth: 2,
+    });
+    expect(failures).toEqual([]);
+  }, 60_000);
+
+  test("deep nested random Effect v3 schemas (depth 3) match live effect/Schema", async () => {
+    const failures = await runEffectFuzzCampaign({
+      schemaCount: 30,
+      inputsPerSchema: 30,
+      seed: 20260408,
+      maxDepth: 3,
+    });
+    expect(failures).toEqual([]);
+  }, 60_000);
+
+  test("Effect v3 real esbuild-bundled zero-code-change auto-mode matches live effect/Schema with 0 effect bytes", async () => {
+    const failures = await runEffectBundledAutoFuzz(20260409);
+    expect(failures).toEqual([]);
+  }, 90_000);
 });
 
 describe("zod-opt regression tests for fuzz-discovered bugs", () => {
@@ -564,6 +598,187 @@ describe("zod-opt regression tests for fuzz-discovered bugs", () => {
     // Pipe validation actions after v.fallback() must fail fast instead of silently reordering
     expect(() =>
       compileValibotToCode(v.pipe(v.fallback(v.string(), "fb"), v.minLength(5)), { target: "parser" }),
+    ).toThrow(TurboSchemaCompileError);
+  });
+
+  test("Effect v3 regressions: branded transforms, suspend+optionalWith type-side, Record __proto__/non-enum/preserve, Struct+Record catchall, inherited/non-enum Struct, multipleOf decimal remainder, Type-side exact required keys, Tuple required Undefined", async () => {
+    const protoBad = Object.defineProperty({}, "__proto__", {
+      value: { polluted: true },
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+    const protoNum = Object.defineProperty({}, "__proto__", {
+      value: 42,
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+    const protoStr = Object.defineProperty({}, "__proto__", {
+      value: "ok",
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+    const inherited: Record<string, unknown> = Object.create({ a: "inh", b: 42, extra: true });
+    const nonEnumOwn: Record<string, unknown> = { b: 1 };
+    Object.defineProperty(nonEnumOwn, "a", {
+      value: "hi",
+      enumerable: false,
+      configurable: true,
+      writable: true,
+    });
+    const declaredProtoFields: Record<string, Schema.Struct.Field> = {};
+    Object.defineProperty(declaredProtoFields, "__proto__", {
+      value: Schema.String,
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+
+    interface TreeIn {
+      readonly name: string;
+      readonly kids?: ReadonlyArray<TreeIn>;
+    }
+    interface TreeOut {
+      readonly name: string;
+      readonly kids: ReadonlyArray<TreeOut>;
+    }
+    const RecursiveTree: Schema.Schema<TreeOut, TreeIn> = Schema.Struct({
+      name: Schema.Trim,
+      kids: Schema.optionalWith(Schema.Array(Schema.suspend(() => RecursiveTree)), {
+        default: () => [],
+      }),
+    });
+
+    const cases: Array<[string, AnyEffectSchema, unknown[], ExcessMode?]> = [
+      [
+        "branded built-in transforms",
+        Schema.Struct({
+          t: Schema.Trim.pipe(Schema.brand("T")),
+          l: Schema.Lowercase.pipe(Schema.brand("L")),
+          u: Schema.Uppercase.pipe(Schema.brand("U")),
+          c: Schema.Capitalize.pipe(Schema.brand("C")),
+          uc: Schema.Uncapitalize.pipe(Schema.brand("UC")),
+          n: Schema.NumberFromString.pipe(Schema.brand("N")),
+          ds: Schema.DateFromString.pipe(Schema.brand("DS")),
+          dn: Schema.DateFromNumber.pipe(Schema.brand("DN")),
+        }),
+        [
+          {
+            t: "  hi  ",
+            l: "ABC",
+            u: "abc",
+            c: "hello",
+            uc: "Hello",
+            n: "42.5",
+            ds: "2026-01-01T00:00:00Z",
+            dn: 0,
+          },
+          { t: 1 },
+        ],
+      ],
+      [
+        "recursive suspend with optionalWith default on decode and type side",
+        RecursiveTree,
+        [
+          { name: "  root  " },
+          { name: "root", kids: [{ name: "  child  " }], extra: 1 },
+          { name: "root", kids: [{ name: "child", kids: [] }] },
+          { name: "root", kids: [{ name: 123, kids: [] }] },
+        ],
+        "preserve",
+      ],
+      [
+        "Record validates own __proto__ and non-enum keys (ignore/error/preserve)",
+        Schema.Record({ key: Schema.String.pipe(Schema.pattern(/^[a-z]+$/)), value: Schema.Int }),
+        [protoBad, protoNum, /abc/, nonEnumOwn, { ab: 1, A1: "bad" }],
+        "error",
+      ],
+      [
+        "Record preserve keeps non-matching keys (including non-enum) and stringifies raw types",
+        Schema.Record({ key: Schema.String.pipe(Schema.minLength(2)), value: Schema.NonEmptyString }),
+        [{ ab: "ok", b: 1 }, nonEnumOwn, /abc/, protoBad],
+        "preserve",
+      ],
+      [
+        "Struct + Record catchall validates declared and defaulted keys",
+        Schema.make<unknown, unknown, never>(
+          Schema.Struct(
+            { id: Schema.optionalWith(Schema.Int, { default: () => 42 }) },
+            Schema.Record({ key: Schema.String, value: Schema.Boolean }),
+          ).ast,
+        ),
+        [{}, { id: 1 }, { a: true }],
+        "preserve",
+      ],
+      [
+        "Struct inherited & non-enum own keys in error and preserve modes",
+        Schema.Struct({ d: Schema.optionalWith(Schema.Boolean, { default: () => true }) }),
+        [inherited, nonEnumOwn, {}, { d: false, extra: 1 }],
+        "error",
+      ],
+      [
+        "Struct loose zero-copy materializes non-enum own keys",
+        Schema.Struct({ constructor: Schema.optional(Schema.DateFromSelf) }),
+        [nonEnumOwn, inherited, { b: 1 }],
+        "preserve",
+      ],
+      [
+        "Struct declared __proto__ validates input without copying own __proto__",
+        Schema.make<unknown, unknown, never>(Schema.Struct(declaredProtoFields).ast),
+        [{}, protoBad, protoStr],
+      ],
+      [
+        "Schema.multipleOf decimal-fixed remainder parity standalone & inlined",
+        Schema.Struct({
+          a: Schema.JsonNumber.pipe(Schema.multipleOf(0.25)),
+          b: Schema.Number.pipe(Schema.multipleOf(0.1)),
+        }),
+        [
+          { a: 1e-10, b: 0.3 },
+          { a: -9.019032293973903e-17, b: 0.1 },
+          { a: 1e25, b: 0.2 },
+          { a: 0.25, b: 1e-10 },
+          { a: 0.3, b: 0.25 },
+        ],
+      ],
+      [
+        "Type-side Schema.is rejects missing required keys even for Any/Unknown/Undefined/Void and inherited props",
+        Schema.Struct({
+          a: Schema.Any,
+          b: Schema.String,
+          c: Schema.Undefined,
+        }),
+        [{}, inherited, { a: 1, b: "ok" }, { a: 1, b: "ok", c: undefined }],
+      ],
+      [
+        "Tuple required UndefinedOr rejects empty array while optionalElement allows omission",
+        Schema.Tuple([Schema.UndefinedOr(Schema.String)], Schema.Boolean),
+        [[], [undefined], [undefined, true], ["a", false]],
+      ],
+    ];
+
+    for (const [desc, schema, inputs, onExcessProperty] of cases) {
+      const failure = await verifyEffectSchemaCase(
+        { description: desc, schema, sampleArb: fc.constant(null), onExcessProperty },
+        inputs,
+      );
+      expect(failure).toBeNull();
+    }
+
+    // TypeLiteralTransformation with declared __proto__ fails fast (avoids Effect's own __proto__ quirk)
+    const protoTrFields: Record<string, Schema.Struct.Field> = {
+      ok: Schema.optionalWith(Schema.String, { default: () => "x" }),
+    };
+    Object.defineProperty(protoTrFields, "__proto__", {
+      value: Schema.String,
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+    expect(() =>
+      compileEffectToCode(Schema.Struct(protoTrFields), { target: "parser" }),
     ).toThrow(TurboSchemaCompileError);
   });
 });

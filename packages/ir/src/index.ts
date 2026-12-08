@@ -60,7 +60,14 @@ export type NumberCheckIR =
   | { readonly kind: "format"; readonly format: NumberFormatIR }
   | { readonly kind: "gt"; readonly value: number; readonly inclusive: boolean }
   | { readonly kind: "lt"; readonly value: number; readonly inclusive: boolean }
-  | { readonly kind: "multiple_of"; readonly value: number; /** Exact JS modulo (v % k === 0) without float epsilon tolerance (Valibot/ArkType semantics). */ readonly exact?: boolean };
+  | {
+      readonly kind: "multiple_of";
+      readonly value: number;
+      /** Exact JS modulo (v % k === 0) without float epsilon tolerance (Valibot/ArkType semantics). */
+      readonly exact?: boolean;
+      /** Decimal-fixed remainder matching Effect v3 Number.remainder(v, k) === 0 semantics. */
+      readonly decimalFixed?: boolean;
+    };
 
 export type BigIntFormatIR = "int64" | "uint64";
 
@@ -90,7 +97,7 @@ export type ObjectModeIR =
   | { readonly kind: "strip" }
   | { readonly kind: "strict" }
   | { readonly kind: "loose" }
-  | { readonly kind: "catchall"; readonly schema: NodeId };
+  | { readonly kind: "catchall"; readonly schema: NodeId; readonly validateDeclaredProps?: boolean };
 
 export interface ObjectPropertyIR {
   readonly key: string;
@@ -172,6 +179,10 @@ export type IRNode =
       readonly acceptsFunction?: boolean;
       /** When true, extra-key checks iterate own enumerable keys only (ArkType semantics). */
       readonly ownKeysOnly?: boolean;
+      /** When true, excess-property checks inspect all own string keys including non-enumerable ones (Effect Reflect.ownKeys semantics). */
+      readonly includeNonEnumOwnKeys?: boolean;
+      /** When true, declared "__proto__" properties are validated on input without assigning own "__proto__" on output (Effect semantics). */
+      readonly validateDeclaredProto?: boolean;
       /** When true, optional properties check Object.hasOwn() rather than `in` (Effect TypeLiteral semantics). */
       readonly optionalOwnKeysOnly?: boolean;
       /** When true, required keys whose schema accepts undefined do not reject missing keys (Effect non-exact TypeLiteral semantics). */
@@ -191,6 +202,8 @@ export type IRNode =
       readonly checks?: ReadonlyArray<LengthCheckIR>;
       /** When true, input length must equal items.length even for optional trailing items (Yup tuple semantics). */
       readonly exactLength?: boolean;
+      /** When true, only items explicitly wrapped in an `optional` node may be omitted (Effect Tuple semantics). */
+      readonly explicitOptionalOnly?: boolean;
     }
   | {
       readonly kind: "record";
@@ -202,6 +215,10 @@ export type IRNode =
       readonly skipProtoKeys?: boolean;
       /** When true, keys failing the key schema are ignored/stripped instead of failing (Effect Record default onExcessProperty: "ignore"). */
       readonly skipInvalidKeys?: boolean;
+      /** When true, keys failing the key schema are preserved unmodified on output (Effect Record onExcessProperty: "preserve"). */
+      readonly preserveInvalidKeys?: boolean;
+      /** When true, own "__proto__" keys are validated against key/value schemas rather than silently skipped (Effect Record semantics). */
+      readonly validateProtoKey?: boolean;
       /** When true, uses non-null non-array object check and string-only keys (Effect Predicate.isRecord semantics). */
       readonly looseObjectGuard?: boolean;
     }
@@ -657,7 +674,7 @@ export function computeMutates(
         break;
       }
       case "record":
-        if (n.skipInvalidKeys) mutates[i] = true;
+        if (n.skipInvalidKeys || n.preserveInvalidKeys) mutates[i] = true;
         break;
       case "optional":
         if (n.omitNull) mutates[i] = true;

@@ -213,6 +213,11 @@ export function emitNumberChecks(
       case "multiple_of":
         if (c.exact) {
           lines.push(`  if (v % ${jsPrimitive(c.value)} !== 0) return _fail("expected multiple of ${c.value}");`);
+        } else if (c.decimalFixed) {
+          hooks.useRuntime("_effectRemainder");
+          lines.push(
+            `  if (_effectRemainder(v, ${jsPrimitive(c.value)}) !== 0) return _fail("expected multiple of ${c.value}");`,
+          );
         } else {
           hooks.useRuntime("_floatSafeRemainder");
           lines.push(
