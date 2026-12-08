@@ -2,9 +2,25 @@
 
 **A drop-in, bundle-time optimizing parser for Zod, Valibot, and more.**
 
-Write schemas the way you already do. At build time, `turboschema` compiles them into plain, zero-library JavaScript — cutting Worker bundle size by **98%**, cold starts from **29 ms to <1 ms**, and isolate heap from **1.8 MB to 13 KB**.
+One line in your bundler config compiles your schemas into plain, zero-library JavaScript at build time — no `zod`, no `valibot`, no `eval`, no `new Function` in production.
 
-Keep full Zod / Valibot diagnostics in dev and tests. Ship zero schema library, zero `eval`, and zero `new Function` in production.
+- **vs Zod v4:** **51× smaller** bundle (`92 KB → 1.8 KB`), **137× less** isolate heap (`1.8 MB → 13 KB`), **29× faster** parsing, **<1 ms** cold start (down from `29.5 ms`).
+- **vs Valibot 1.6:** **25× faster** parsing, **7× less** isolate heap (`89 KB → 13 KB`), **9× faster** `stringify`.
+- **Dev & tests untouched:** full native Zod / Valibot diagnostics locally; zero-overhead compiled code in production.
+
+---
+
+## 1-line bundler setup
+
+```ts
+// vite.config.ts — also works with esbuild, Bun.build, Rollup, and CLI
+import { defineConfig } from "vite";
+import { turboschema } from "@turboschema/vite";
+
+export default defineConfig({
+  plugins: [turboschema()],
+});
+```
 
 ---
 
@@ -25,7 +41,7 @@ export const parseMessage = compile(Message);
 ## What ships in production
 
 ```js
-// zod is completely gone from your bundle (~400 B runtime)
+// zod is completely gone (~400 B tree-shakeable runtime)
 function parse(v) {
   if (typeof v !== "object" || v === null) return _fail("expected object");
   switch (v.type) {
@@ -40,9 +56,9 @@ function parse(v) {
 
 ## Benchmarks (`workerd` V8)
 
-Measured in native Cloudflare `workerd` on a 3-variant WebSocket union (`bun run bench:workerd`):
+Native Cloudflare `workerd`, 3-variant WebSocket union (`bun run bench:workerd`):
 
-| Library | Bundle (gz) | Cold heap Δ | Startup Δ | `safeParse` (valid / invalid) | `stringify` |
+| Library | Bundle (gz) | Cold heap Δ | Startup Δ | `safeParse` (ok / err) | `stringify` |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | **turboschema** | **1.8 KB** | **+13 KB** | **+0.4 ms** | **29 / 115 ns** | **26 ns** |
 | Valibot 1.6 | 2.8 KB | +89 KB | ~0 ms | 724 / 1,493 ns | 229 ns |
@@ -54,22 +70,7 @@ Measured in native Cloudflare `workerd` on a 3-variant WebSocket union (`bun run
 
 ---
 
-## Quick start
-
-### 1. Add the build plugin
-
-```ts
-// vite.config.ts (also available for esbuild, Bun, Rollup, and CLI)
-import { defineConfig } from "vite";
-import { cloudflare } from "@cloudflare/vite-plugin";
-import { turboschema } from "@turboschema/vite";
-
-export default defineConfig({
-  plugins: [turboschema(), cloudflare()],
-});
-```
-
-### 2. Wrap your schemas
+## Usage
 
 **Zod v4 (`zod-opt`):**
 
@@ -104,9 +105,9 @@ export const stringifyEvent = compileStringify(Event);
 
 ## Tradeoffs
 
-- **Fail-fast errors in production** — returns the first failing path and reason (`{ ok: false, path: "$.count", message: "..." }`) instead of collecting every issue. Dev/tests keep full Zod/Valibot errors.
-- **No arbitrary closures** — `.refine()`, non-identity `.transform()`, `z.custom()`, `v.check()`, and dynamic defaults fail loudly at build time (`TurboSchemaCompileError`) so checks are never silently dropped. Identity branding transforms `(v) => v` and `.brand()` compile cleanly.
-- **Static schemas only** — schemas passed to `compile()` must be known at build time.
+- **Fail-fast errors in prod** — returns the first failing path and reason (`{ ok: false, path: "$.count", message: "..." }`) instead of collecting every issue. Dev/tests keep full Zod/Valibot errors.
+- **No arbitrary closures** — `.refine()`, non-identity `.transform()`, `z.custom()`, `v.check()`, and dynamic defaults fail loudly at build time (`TurboSchemaCompileError`) so checks are never silently skipped. Identity branding transforms `(v) => v` and `.brand()` compile cleanly.
+- **Static schemas only** — schemas must be evaluable at build time.
 - **No runtime reflection** — run OpenAPI / JSON Schema generation against the original schema at build time.
 
 ---
