@@ -28,9 +28,9 @@ import {
   previewInput,
   tryJsonStringify,
   type FuzzFailure,
-} from "./fuzz-lib.ts";
+} from "./lib.ts";
 
-const RUNTIME_URL = pathToFileURL(resolve(import.meta.dir, "../packages/runtime/src/index.ts")).href;
+const RUNTIME_URL = pathToFileURL(resolve(import.meta.dir, "../../packages/runtime/src/index.ts")).href;
 let valibotSeq = 0;
 
 async function loadValibotModuleExport(code: string): Promise<unknown> {

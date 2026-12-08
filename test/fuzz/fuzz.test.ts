@@ -18,15 +18,15 @@ import { z } from "zod";
 import { TurboSchemaCompileError } from "@turboschema/ir";
 import { transformSource } from "@turboschema/transform";
 import { compileValibotToCode } from "@turboschema/valibot/extractor";
-import { runAutoModeFuzzCampaign } from "./fuzz-auto.ts";
-import { runFuzzCampaign, verifySchemaCase } from "./fuzz-lib.ts";
-import { runValibotFuzzCampaign, verifyValibotSchemaCase } from "./fuzz-valibot.ts";
-import { buildCompiledParser, buildCompiledStringifier } from "./helpers.ts";
+import { runAutoModeFuzzCampaign } from "./auto.ts";
+import { runFuzzCampaign, verifySchemaCase } from "./lib.ts";
+import { runValibotFuzzCampaign, verifyValibotSchemaCase } from "./valibot.ts";
+import { buildCompiledParser, buildCompiledStringifier } from "../helpers.ts";
 
 z.config({ jitless: true });
 
-const RUNTIME_ENTRY = resolve(import.meta.dir, "../packages/runtime/src/index.ts");
-const NODE_MODULES_DIR = resolve(import.meta.dir, "../node_modules");
+const RUNTIME_ENTRY = resolve(import.meta.dir, "../../packages/runtime/src/index.ts");
+const NODE_MODULES_DIR = resolve(import.meta.dir, "../../node_modules");
 
 function assertNoTsSyntaxErrors(code: string, fileName: string): void {
   const sf = ts.createSourceFile(fileName, code, ts.ScriptTarget.ESNext, true, ts.ScriptKind.TS);

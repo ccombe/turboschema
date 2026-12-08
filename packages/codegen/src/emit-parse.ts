@@ -9,19 +9,36 @@
  */
 
 import type {
-  BigIntCheckIR,
   CompiledIR,
   ConstExprIR,
-  DateCheckIR,
   IRNode,
-  LengthCheckIR,
   NodeId,
-  NumberCheckIR,
   PrimitiveLiteral,
   RegexSpec,
-  SizeCheckIR,
-  StringCheckIR,
 } from "@turboschema/ir";
+import {
+  emitBigIntChecks,
+  emitDateChecks,
+  emitLengthChecks,
+  emitNumberChecks,
+  emitSizeChecks,
+  emitStringChecks,
+  emitStringPredLine,
+  type CheckEmitHooks,
+} from "./emit-parse-checks.ts";
+import {
+  PROTO_KEYS,
+  canRejectKeys,
+  isIntegerNumberFormat,
+  jsConstExpr,
+  jsDynamicPropAssign,
+  jsPrimitive,
+  jsPropAccess,
+  jsPropAssign,
+  jsRegexLiteral,
+  jsString,
+  mayAcceptUndefined,
+} from "./emit-parse-helpers.ts";
 
 export type ParserResultStyle = "turboschema" | "zod" | "valibot" | "arktype" | "effect" | "typia";
 
@@ -38,216 +55,6 @@ export interface EmitParseOptions {
    * - "arktype": apply(v) returns T | ArkTypeErrors; parse(v) throws TurboSchemaError
    */
   readonly resultStyle?: ParserResultStyle;
-}
-
-const PROTO_KEYS = new Set<string>([
-  "__proto__",
-  "constructor",
-  "toString",
-  "valueOf",
-  "hasOwnProperty",
-  "isPrototypeOf",
-  "propertyIsEnumerable",
-  "toLocaleString",
-]);
-
-function jsString(s: string): string {
-  return JSON.stringify(s);
-}
-
-function jsPropAccess(objExpr: string, key: string): string {
-  if (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(key) && key !== "__proto__") {
-    return `${objExpr}.${key}`;
-  }
-  return `${objExpr}[${jsString(key)}]`;
-}
-
-function jsPropAssign(objExpr: string, key: string, valExpr: string): string {
-  if (key === "__proto__") {
-    return `Object.defineProperty(${objExpr}, "__proto__", { value: ${valExpr}, enumerable: true, configurable: true, writable: true });`;
-  }
-  return `${jsPropAccess(objExpr, key)} = ${valExpr};`;
-}
-
-function jsDynamicPropAssign(objExpr: string, keyExpr: string, valExpr: string): string {
-  return `if (${keyExpr} !== "__proto__") ${objExpr}[${keyExpr}] = ${valExpr};`;
-}
-
-function jsPrimitive(val: PrimitiveLiteral): string {
-  if (val === undefined) return "undefined";
-  if (val === null) return "null";
-  if (typeof val === "string") return jsString(val);
-  if (typeof val === "boolean") return val ? "true" : "false";
-  if (typeof val === "bigint") return `${val.toString()}n`;
-  if (Number.isNaN(val)) return "NaN";
-  if (Object.is(val, -0)) return "-0";
-  if (val === Infinity) return "Infinity";
-  if (val === -Infinity) return "-Infinity";
-  return String(val);
-}
-
-function jsConstExpr(expr: ConstExprIR): string {
-  switch (expr.kind) {
-    case "primitive":
-      return jsPrimitive(expr.value);
-    case "date":
-      return `new Date(${expr.ms})`;
-    case "array":
-      return `[${expr.items.map(jsConstExpr).join(", ")}]`;
-    case "object": {
-      if (expr.entries.length === 0) return "{}";
-      const hasProto = expr.entries.some(([k]) => k === "__proto__");
-      if (!hasProto) {
-        const props = expr.entries.map(([k, v]) => `${jsString(k)}: ${jsConstExpr(v)}`).join(", ");
-        return `{ ${props} }`;
-      }
-      const stmts = expr.entries
-        .map(([k, v]) => jsPropAssign("_d", k, jsConstExpr(v)))
-        .join(" ");
-      return `(() => { const _d = {}; ${stmts} return _d; })()`;
-    }
-  }
-}
-
-function jsRegexLiteral(spec: RegexSpec): string {
-  let escaped = "";
-  let inClass = false;
-  for (let i = 0; i < spec.source.length; i++) {
-    const ch = spec.source.charAt(i);
-    if (ch === "\\" && i + 1 < spec.source.length) {
-      escaped += ch + spec.source.charAt(i + 1);
-      i++;
-      continue;
-    }
-    if (ch === "\n") {
-      escaped += "\\n";
-      continue;
-    }
-    if (ch === "\r") {
-      escaped += "\\r";
-      continue;
-    }
-    if (ch === "\u2028") {
-      escaped += "\\u2028";
-      continue;
-    }
-    if (ch === "\u2029") {
-      escaped += "\\u2029";
-      continue;
-    }
-    if (ch === "[") inClass = true;
-    else if (ch === "]") inClass = false;
-    else if (ch === "/" && !inClass) {
-      escaped += "\\/";
-      continue;
-    }
-    escaped += ch;
-  }
-  return `/${escaped || "(?:)"}/${spec.flags}`;
-}
-
-function isIntegerNumberFormat(checks: ReadonlyArray<NumberCheckIR>): boolean {
-  return checks.some(
-    (c) =>
-      c.kind === "format" &&
-      (c.format === "integer" ||
-        c.format === "safeint" ||
-        c.format === "int32" ||
-        c.format === "uint32"),
-  );
-}
-
-/**
- * True if node can validly accept `undefined` as input (used for sparse-array hole
- * materialization and safe omission of `key in v` on required non-proto inline leaves).
- */
-function mayAcceptUndefined(
-  nodes: ReadonlyArray<IRNode>,
-  id: NodeId,
-  visited = new Set<NodeId>(),
-): boolean {
-  if (visited.has(id)) return true;
-  visited.add(id);
-  const n = nodes[id];
-  if (!n) return true;
-  switch (n.kind) {
-    case "optional":
-      return n.exact ? mayAcceptUndefined(nodes, n.inner, visited) : true;
-    case "default":
-      return n.exact ? mayAcceptUndefined(nodes, n.inner, visited) : true;
-    case "undefined":
-    case "void":
-    case "any":
-    case "unknown":
-    case "prefault":
-    case "catch":
-      return true;
-    case "default":
-      return n.exact ? mayAcceptUndefined(nodes, n.inner, visited) : true;
-    case "string":
-    case "number":
-    case "bigint":
-    case "boolean":
-    case "date":
-      return n.coerce && (n.kind === "bigint" || n.coerceMode !== "yup");
-    case "exclude":
-      return !n.values.includes(undefined) && mayAcceptUndefined(nodes, n.inner, visited);
-    case "literal":
-      return n.values.includes(undefined);
-    case "readonly":
-    case "nullable":
-    case "nonoptional":
-      return mayAcceptUndefined(nodes, n.inner, visited);
-    case "pipe":
-      return mayAcceptUndefined(nodes, n.in, visited);
-    case "union":
-      return n.options.some((opt) => mayAcceptUndefined(nodes, opt, visited));
-    case "intersection":
-      return (
-        mayAcceptUndefined(nodes, n.left, visited) &&
-        mayAcceptUndefined(nodes, n.right, visited)
-      );
-    default:
-      return false;
-  }
-}
-
-/**
- * True if a node can reject unrecognized/invalid object keys (strict objects and records),
- * used for Zod v4 intersection key reconciliation.
- */
-function canRejectKeys(
-  nodes: ReadonlyArray<IRNode>,
-  id: NodeId,
-  visited = new Set<NodeId>(),
-): boolean {
-  if (visited.has(id)) return false;
-  visited.add(id);
-  const n = nodes[id];
-  if (!n) return false;
-  if (n.kind === "object" && n.mode.kind === "strict") return true;
-  if (n.kind === "record") return true;
-  if (
-    n.kind === "readonly" ||
-    n.kind === "optional" ||
-    n.kind === "nullable" ||
-    n.kind === "nonoptional" ||
-    n.kind === "default" ||
-    n.kind === "prefault"
-  ) {
-    return canRejectKeys(nodes, n.inner, visited);
-  }
-  if (n.kind === "pipe") {
-    return canRejectKeys(nodes, n.in, visited);
-  }
-  if (n.kind === "intersection") {
-    return (
-      !n.preserveStrict &&
-      canRejectKeys(nodes, n.left, visited) &&
-      canRejectKeys(nodes, n.right, visited)
-    );
-  }
-  return false;
 }
 
 class ParseEmitter {
@@ -470,7 +277,7 @@ class ParseEmitter {
               lines.push(`${indent}if (!_checkIban(${vVar})) ${this.failStmt('"invalid iban"', propSegExpr)}`);
               break;
             case "string_pred":
-              lines.push(this.emitStringPredLine(c.pred, vVar, indent, propSegExpr));
+              lines.push(emitStringPredLine(this.checkHooks, c.pred, vVar, indent, propSegExpr));
               break;
             case "url":
               if (c.preserveRaw) {
@@ -604,299 +411,13 @@ class ParseEmitter {
     }
   }
 
-  private emitStringChecks(
-    checks: ReadonlyArray<StringCheckIR>,
-    utf16 = false,
-  ): string[] {
-    const lines: string[] = [];
-    for (const c of checks) {
-      switch (c.kind) {
-        case "min_length":
-          if (utf16 || c.min <= 1) {
-            lines.push(`  if (v.length < ${c.min}) return _fail("string length < ${c.min}");`);
-          } else {
-            this.runtimeImports.add("_codePointLength");
-            lines.push(
-              `  if (v.length < ${c.min} || (v.length < ${c.min * 2} && _codePointLength(v) < ${c.min})) return _fail("string length < ${c.min}");`,
-            );
-          }
-          break;
-        case "max_length":
-          if (utf16) {
-            lines.push(`  if (v.length > ${c.max}) return _fail("string length > ${c.max}");`);
-          } else {
-            this.runtimeImports.add("_codePointLength");
-            lines.push(
-              `  if (v.length > ${c.max} && _codePointLength(v) > ${c.max}) return _fail("string length > ${c.max}");`,
-            );
-          }
-          break;
-        case "length_equals":
-          if (utf16) {
-            lines.push(`  if (v.length !== ${c.length}) return _fail("string length !== ${c.length}");`);
-          } else {
-            this.runtimeImports.add("_codePointLength");
-            lines.push(
-              `  if (v.length < ${c.length} || v.length > ${c.length * 2} || _codePointLength(v) !== ${c.length}) return _fail("string length !== ${c.length}");`,
-            );
-          }
-          break;
-        case "starts_with":
-          lines.push(`  if (!v.startsWith(${jsString(c.prefix)})) return _fail("expected prefix");`);
-          break;
-        case "ends_with":
-          lines.push(`  if (!v.endsWith(${jsString(c.suffix)})) return _fail("expected suffix");`);
-          break;
-        case "includes": {
-          const pos = c.position !== undefined ? `, ${c.position}` : "";
-          lines.push(`  if (!v.includes(${jsString(c.needle)}${pos})) return _fail("missing substring");`);
-          break;
-        }
-        case "regex": {
-          const reName = this.addRegex(c.pattern);
-          if (c.allowEmpty) {
-            lines.push(`  if (v !== "" && !${reName}.test(v)) return _fail(${jsString(`invalid ${c.format}`)});`);
-          } else {
-            lines.push(`  if (!${reName}.test(v)) return _fail(${jsString(`invalid ${c.format}`)});`);
-          }
-          break;
-        }
-        case "is_normalized":
-          lines.push(`  if (v !== v.${c.op}()) return _fail(${jsString(`string not ${c.op}`)});`);
-          break;
-        case "url": {
-          if (c.preserveRaw) {
-            this.runtimeImports.add("_checkUrlRaw");
-            lines.push(`  if (!_checkUrlRaw(v)) return _fail("invalid url");`);
-          } else {
-            this.runtimeImports.add("_checkUrl");
-            const proto = c.protocol ? this.addRegex(c.protocol) : "undefined";
-            const host = c.hostname ? this.addRegex(c.hostname) : "undefined";
-            const norm = c.normalize ? "true" : "false";
-            lines.push(
-              `  { const _u = _checkUrl(v, ${proto}, ${host}, ${norm}); if (_u === null) return _fail("invalid url"); v = _u; }`,
-            );
-          }
-          break;
-        }
-        case "jwt": {
-          this.runtimeImports.add("_checkJwt");
-          const alg = c.alg !== undefined ? jsString(c.alg) : "undefined";
-          lines.push(`  if (!_checkJwt(v, ${alg})) return _fail("invalid jwt");`);
-          break;
-        }
-        case "ipv6":
-          this.runtimeImports.add("_checkIPv6");
-          lines.push(`  if (!_checkIPv6(v)) return _fail("invalid ipv6");`);
-          break;
-        case "cidrv6":
-          this.runtimeImports.add("_checkCIDRv6");
-          lines.push(`  if (!_checkCIDRv6(v)) return _fail("invalid cidrv6");`);
-          break;
-        case "base64":
-          this.runtimeImports.add("_checkBase64");
-          lines.push(`  if (!_checkBase64(v)) return _fail("invalid base64");`);
-          break;
-        case "base64url":
-          this.runtimeImports.add("_checkBase64URL");
-          lines.push(`  if (!_checkBase64URL(v)) return _fail("invalid base64url");`);
-          break;
-        case "credit_card":
-          this.runtimeImports.add("_checkCreditCard");
-          lines.push(`  if (!_checkCreditCard(v)) return _fail("invalid credit_card");`);
-          break;
-        case "iban":
-          this.runtimeImports.add("_checkIban");
-          lines.push(`  if (!_checkIban(v)) return _fail("invalid iban");`);
-          break;
-        case "string_pred":
-          lines.push(this.emitStringPredLine(c.pred, "v", "  "));
-          break;
-        case "overwrite":
-          if (c.op === "capitalize") {
-            lines.push(`  if (v.length > 0) v = v[0].toUpperCase() + v.slice(1);`);
-          } else if (c.op === "uncapitalize") {
-            lines.push(`  if (v.length > 0) v = v[0].toLowerCase() + v.slice(1);`);
-          } else {
-            lines.push(`  v = v.${c.op}();`);
-          }
-          break;
-      }
-    }
-    return lines;
-  }
-
-  private emitStringPredLine(
-    pred: "trimmed" | "lowercased" | "uppercased" | "capitalized" | "uncapitalized",
-    vVar: string,
-    indent: string,
-    propSegExpr?: string,
-  ): string {
-    switch (pred) {
-      case "trimmed":
-        return `${indent}if (${vVar} !== ${vVar}.trim()) ${this.failStmt('"expected trimmed string"', propSegExpr)}`;
-      case "lowercased":
-        return `${indent}if (${vVar} !== ${vVar}.toLowerCase()) ${this.failStmt('"expected lowercase string"', propSegExpr)}`;
-      case "uppercased":
-        return `${indent}if (${vVar} !== ${vVar}.toUpperCase()) ${this.failStmt('"expected uppercase string"', propSegExpr)}`;
-      case "capitalized":
-        return `${indent}if (${vVar}.length > 0 && ${vVar}[0].toUpperCase() !== ${vVar}[0]) ${this.failStmt('"expected capitalized string"', propSegExpr)}`;
-      case "uncapitalized":
-        return `${indent}if (${vVar}.length > 0 && ${vVar}[0].toLowerCase() !== ${vVar}[0]) ${this.failStmt('"expected uncapitalized string"', propSegExpr)}`;
-    }
-  }
-
-  private emitNumberChecks(checks: ReadonlyArray<NumberCheckIR>, allowNaN = false): string[] {
-    const lines: string[] = [];
-    for (const c of checks) {
-      switch (c.kind) {
-        case "format":
-          switch (c.format) {
-            case "integer":
-              lines.push(`  if (!Number.isInteger(v)) return _fail("expected integer");`);
-              break;
-            case "safeint":
-              lines.push(`  if (!Number.isSafeInteger(v)) return _fail("expected safe integer");`);
-              break;
-            case "int32":
-              lines.push(
-                `  if (!Number.isInteger(v) || v < -2147483648 || v > 2147483647) return _fail("expected int32");`,
-              );
-              break;
-            case "uint32":
-              lines.push(
-                `  if (!Number.isInteger(v) || v < 0 || v > 4294967295) return _fail("expected uint32");`,
-              );
-              break;
-            case "float32":
-              lines.push(
-                `  if (v < -3.4028234663852886e38 || v > 3.4028234663852886e38) return _fail("expected float32");`,
-              );
-              break;
-            case "float64":
-              break;
-          }
-          break;
-        case "gt": {
-          const cmp = c.inclusive ? ">=" : ">";
-          const cond = allowNaN
-            ? `!(v ${cmp} ${jsPrimitive(c.value)})`
-            : `v ${c.inclusive ? "<" : "<="} ${jsPrimitive(c.value)}`;
-          lines.push(`  if (${cond}) return _fail("expected number ${cmp} ${c.value}");`);
-          break;
-        }
-        case "lt": {
-          const cmp = c.inclusive ? "<=" : "<";
-          const cond = allowNaN
-            ? `!(v ${cmp} ${jsPrimitive(c.value)})`
-            : `v ${c.inclusive ? ">" : ">="} ${jsPrimitive(c.value)}`;
-          lines.push(`  if (${cond}) return _fail("expected number ${cmp} ${c.value}");`);
-          break;
-        }
-        case "multiple_of":
-          if (c.exact) {
-            lines.push(`  if (v % ${jsPrimitive(c.value)} !== 0) return _fail("expected multiple of ${c.value}");`);
-          } else {
-            this.runtimeImports.add("_floatSafeRemainder");
-            lines.push(
-              `  if (_floatSafeRemainder(v, ${jsPrimitive(c.value)}) !== 0) return _fail("expected multiple of ${c.value}");`,
-            );
-          }
-          break;
-      }
-    }
-    return lines;
-  }
-
-  private emitBigIntChecks(checks: ReadonlyArray<BigIntCheckIR>): string[] {
-    const lines: string[] = [];
-    for (const c of checks) {
-      switch (c.kind) {
-        case "format":
-          if (c.format === "int64") {
-            lines.push(
-              `  if (v < -9223372036854775808n || v > 9223372036854775807n) return _fail("expected int64");`,
-            );
-          } else {
-            lines.push(
-              `  if (v < 0n || v > 18446744073709551615n) return _fail("expected uint64");`,
-            );
-          }
-          break;
-        case "gt": {
-          const op = c.inclusive ? "<" : "<=";
-          lines.push(`  if (v ${op} ${c.value.toString()}n) return _fail("bigint too small");`);
-          break;
-        }
-        case "lt": {
-          const op = c.inclusive ? ">" : ">=";
-          lines.push(`  if (v ${op} ${c.value.toString()}n) return _fail("bigint too big");`);
-          break;
-        }
-        case "multiple_of":
-          if (c.value === 0n) {
-            lines.push(`  return _fail("cannot be multiple of 0n");`);
-          } else {
-            lines.push(`  if (v % ${c.value.toString()}n !== 0n) return _fail("bigint not multiple");`);
-          }
-          break;
-      }
-    }
-    return lines;
-  }
-
-  private emitDateChecks(checks: ReadonlyArray<DateCheckIR>, allowInvalid = false): string[] {
-    if (checks.length === 0) return [];
-    const lines = [`  const _t = v.getTime();`];
-    for (const c of checks) {
-      if (c.kind === "gt") {
-        const cmp = c.inclusive ? ">=" : ">";
-        const cond = allowInvalid ? `!(_t ${cmp} ${c.valueMs})` : `_t ${c.inclusive ? "<" : "<="} ${c.valueMs}`;
-        lines.push(`  if (${cond}) return _fail("date too early");`);
-      } else {
-        const cmp = c.inclusive ? "<=" : "<";
-        const cond = allowInvalid ? `!(_t ${cmp} ${c.valueMs})` : `_t ${c.inclusive ? ">" : ">="} ${c.valueMs}`;
-        lines.push(`  if (${cond}) return _fail("date too late");`);
-      }
-    }
-    return lines;
-  }
-
-  private emitLengthChecks(checks: ReadonlyArray<LengthCheckIR>): string[] {
-    const lines: string[] = [];
-    for (const c of checks) {
-      switch (c.kind) {
-        case "min_length":
-          lines.push(`  if (v.length < ${c.min}) return _fail("array length < ${c.min}");`);
-          break;
-        case "max_length":
-          lines.push(`  if (v.length > ${c.max}) return _fail("array length > ${c.max}");`);
-          break;
-        case "length_equals":
-          lines.push(`  if (v.length !== ${c.length}) return _fail("array length !== ${c.length}");`);
-          break;
-      }
-    }
-    return lines;
-  }
-
-  private emitSizeChecks(checks: ReadonlyArray<SizeCheckIR>, label: string, targetVar = "v"): string[] {
-    const lines: string[] = [];
-    for (const c of checks) {
-      switch (c.kind) {
-        case "min_size":
-          lines.push(`  if (${targetVar}.size < ${c.min}) return _fail("${label} size < ${c.min}");`);
-          break;
-        case "max_size":
-          lines.push(`  if (${targetVar}.size > ${c.max}) return _fail("${label} size > ${c.max}");`);
-          break;
-        case "size_equals":
-          lines.push(`  if (${targetVar}.size !== ${c.size}) return _fail("${label} size !== ${c.size}");`);
-          break;
-      }
-    }
-    return lines;
-  }
+  private readonly checkHooks: CheckEmitHooks = {
+    useRuntime: (name) => {
+      this.runtimeImports.add(name);
+    },
+    addRegex: (spec) => this.addRegex(spec),
+    failStmt: (msgExpr, propSegExpr) => this.failStmt(msgExpr, propSegExpr),
+  };
 
   private emitObjectBody(
     node: Extract<IRNode, { kind: "object" }>,
@@ -1379,7 +900,7 @@ class ParseEmitter {
           }
         }
         lines.push(`  if (typeof v !== "string") return _fail("expected string");`);
-        lines.push(...this.emitStringChecks(node.checks, node.lengthUnit === "utf16"));
+        lines.push(...emitStringChecks(this.checkHooks, node.checks, node.lengthUnit === "utf16"));
         lines.push(`  return v;`);
         break;
 
@@ -1401,7 +922,7 @@ class ParseEmitter {
         } else {
           lines.push(`  if (typeof v !== "number" || !Number.isFinite(v)) return _fail("expected finite number");`);
         }
-        lines.push(...this.emitNumberChecks(node.checks, node.allowNaN === true));
+        lines.push(...emitNumberChecks(this.checkHooks, node.checks, node.allowNaN === true));
         lines.push(`  return v;`);
         break;
 
@@ -1410,7 +931,7 @@ class ParseEmitter {
           lines.push(`  try { v = BigInt(v); } catch { return _fail("expected bigint"); }`);
         }
         lines.push(`  if (typeof v !== "bigint") return _fail("expected bigint");`);
-        lines.push(...this.emitBigIntChecks(node.checks));
+        lines.push(...emitBigIntChecks(node.checks));
         lines.push(`  return v;`);
         break;
 
@@ -1441,7 +962,7 @@ class ParseEmitter {
         } else {
           lines.push(`  if (!(v instanceof Date) || Number.isNaN(v.getTime())) return _fail("expected valid Date");`);
         }
-        lines.push(...this.emitDateChecks(node.checks, node.allowInvalid === true));
+        lines.push(...emitDateChecks(node.checks, node.allowInvalid === true));
         lines.push(`  return v;`);
         break;
 
@@ -1518,7 +1039,7 @@ class ParseEmitter {
       case "array": {
         this.useProp();
         lines.push(`  if (!Array.isArray(v)) return _fail("expected array");`);
-        lines.push(...this.emitLengthChecks(node.checks));
+        lines.push(...emitLengthChecks(node.checks));
         if (mut) {
           lines.push(`  const _len = v.length;`);
           lines.push(`  const _out = new Array(_len);`);
@@ -1565,7 +1086,7 @@ class ParseEmitter {
         if (node.items.length > 0 || node.rest !== null) this.useProp();
         lines.push(`  if (!Array.isArray(v)) return _fail("expected tuple");`);
         if (node.checks && node.checks.length > 0) {
-          lines.push(...this.emitLengthChecks(node.checks));
+          lines.push(...emitLengthChecks(node.checks));
         }
 
         if (node.stripExtra) {
@@ -1868,7 +1389,7 @@ class ParseEmitter {
           // unless checkSizeAfterTransform is set (Valibot), then enforce all size checks on _out.
           if (!node.checkSizeAfterTransform) {
             lines.push(
-              ...this.emitSizeChecks(
+              ...emitSizeChecks(
                 node.checks.filter((c) => c.kind === "max_size" || c.kind === "size_equals"),
                 "set",
                 "v",
@@ -1883,10 +1404,10 @@ class ParseEmitter {
           lines.push(`    _out.add(_r);`);
           lines.push(`    _i++;`);
           lines.push(`  }`);
-          lines.push(...this.emitSizeChecks(node.checks, "set", "_out"));
+          lines.push(...emitSizeChecks(node.checks, "set", "_out"));
           lines.push(`  return _out;`);
         } else {
-          lines.push(...this.emitSizeChecks(node.checks, "set", "v"));
+          lines.push(...emitSizeChecks(node.checks, "set", "v"));
           lines.push(`  let _out = null;`);
           lines.push(`  let _i = 0;`);
           lines.push(`  for (const _item of v) {`);
@@ -1910,7 +1431,7 @@ class ParseEmitter {
         if (mut) {
           if (!node.checkSizeAfterTransform) {
             lines.push(
-              ...this.emitSizeChecks(
+              ...emitSizeChecks(
                 node.checks.filter((c) => c.kind === "max_size" || c.kind === "size_equals"),
                 "map",
                 "v",
@@ -1925,10 +1446,10 @@ class ParseEmitter {
           lines.push(`    if (_vr === _ERR) return _prop("[" + String(_mk) + "]");`);
           lines.push(`    _out.set(_kr, _vr);`);
           lines.push(`  }`);
-          lines.push(...this.emitSizeChecks(node.checks, "map", "_out"));
+          lines.push(...emitSizeChecks(node.checks, "map", "_out"));
           lines.push(`  return _out;`);
         } else {
-          lines.push(...this.emitSizeChecks(node.checks, "map", "v"));
+          lines.push(...emitSizeChecks(node.checks, "map", "v"));
           lines.push(`  let _out = null;`);
           lines.push(`  let _i = 0;`);
           lines.push(`  for (const [_mk, _mv] of v) {`);

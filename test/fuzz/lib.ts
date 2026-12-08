@@ -10,7 +10,7 @@
 import { isDate, isMap, isRegExp, isSet } from "node:util/types";
 import { z } from "zod";
 import fc from "fast-check";
-import { buildCompiledJsonParser, buildCompiledParser, buildCompiledStringifier } from "./helpers.ts";
+import { buildCompiledJsonParser, buildCompiledParser, buildCompiledStringifier } from "../helpers.ts";
 
 z.config({ jitless: true });
 

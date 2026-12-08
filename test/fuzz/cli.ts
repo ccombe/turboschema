@@ -5,8 +5,8 @@
  *   bun run fuzz [--schemas=500] [--inputs=80] [--depth=3] [--seed=12345] [--zod-only|--valibot-only]
  */
 
-import { runFuzzCampaign, type FuzzFailure } from "./fuzz-lib.ts";
-import { runValibotFuzzCampaign } from "./fuzz-valibot.ts";
+import { runFuzzCampaign, type FuzzFailure } from "./lib.ts";
+import { runValibotFuzzCampaign } from "./valibot.ts";
 
 function readNumArg(prefix: string, fallback: number): number {
   const arg = process.argv.find((a) => a.startsWith(prefix));

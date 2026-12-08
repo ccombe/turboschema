@@ -7,7 +7,7 @@
   ],
   "scripts": {
     "test": "bun test",
-    "fuzz": "bun test/fuzz-cli.ts",
+    "fuzz": "bun test/fuzz/cli.ts",
     "check": "tsc --noEmit",
     "lint": "semguard check",
     "bench": "bun bench/run.ts",
