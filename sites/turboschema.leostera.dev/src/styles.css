@@ -37,7 +37,7 @@ code {
   font-family: "SFMono-Regular", Consolas, monospace;
 }
 .page {
-  max-width: 640px;
+  max-width: 680px;
   margin: auto;
   padding: 0 28px;
 }
@@ -258,7 +258,7 @@ h1 {
   height: 26px;
 }
 .benchmarks {
-  max-width: 540px;
+  max-width: 600px;
   margin: 0 auto;
 }
 .metric-switch {
@@ -352,11 +352,11 @@ h3 a:hover {
   color: #8f6408;
 }
 .pair-block + .pair-block {
-  margin-top: 6px;
+  margin-top: 7px;
 }
 .bar-row {
   display: grid;
-  grid-template-columns: 112px 1fr 76px;
+  grid-template-columns: 142px 1fr 78px;
   align-items: center;
   gap: 10px;
 }
@@ -369,12 +369,14 @@ h3 a:hover {
 .bar-row code {
   font-size: 12.5px;
   color: #6e6149;
+  white-space: nowrap;
 }
 .bar-row > span {
   text-align: right;
   font-size: 13.5px;
   font-variant-numeric: tabular-nums;
   color: #574b37;
+  white-space: nowrap;
 }
 .bar-track {
   height: 11px;
@@ -486,7 +488,10 @@ footer a:hover {
     gap: 2px;
   }
   .bar-row {
-    grid-template-columns: 100px 1fr 68px;
+    grid-template-columns: 124px 1fr 70px;
     gap: 8px;
+  }
+  .bar-row code {
+    font-size: 11.5px;
   }
 }
