@@ -23,7 +23,7 @@ import { turboschemaEsbuild } from "@turboschema/esbuild";
 import { cloneInput, compareOutputs, createAdversarialInputs, previewInput } from "./lib.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "../..");
-const RUNTIME_ENTRY = resolve(REPO_ROOT, "packages/runtime/src/index.ts");
+const RUNTIME_ENTRY = resolve(REPO_ROOT, "packages/turboschema-runtime/src/index.ts");
 const NODE_MODULES_DIR = resolve(REPO_ROOT, "node_modules");
 
 type ExcessMode = "ignore" | "error" | "preserve";

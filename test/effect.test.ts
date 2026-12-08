@@ -42,7 +42,7 @@ import { transformSource } from "@turboschema/transform";
 import { turboschema } from "@turboschema/vite";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
-const RUNTIME_ENTRY = resolve(REPO_ROOT, "packages/runtime/src/index.ts");
+const RUNTIME_ENTRY = resolve(REPO_ROOT, "packages/turboschema-runtime/src/index.ts");
 
 let seq = 0;
 
@@ -802,7 +802,7 @@ export const stringifyMsg = compileStringify(Msg);
         write: false,
         alias: {
           "@turboschema/runtime": RUNTIME_ENTRY,
-          "@turboschema/effect": resolve(REPO_ROOT, "packages/effect/src/index.ts"),
+          "@turboschema/effect": resolve(REPO_ROOT, "packages/turboschema-effect/src/index.ts"),
         },
         plugins: [turboschemaEsbuild({ runtimeSpecifier: RUNTIME_ENTRY })],
       });
@@ -839,7 +839,7 @@ export const stringifyMsg = compileStringify(Msg);
         resolve: {
           alias: {
             "@turboschema/runtime": RUNTIME_ENTRY,
-            "@turboschema/effect": resolve(REPO_ROOT, "packages/effect/src/index.ts"),
+            "@turboschema/effect": resolve(REPO_ROOT, "packages/turboschema-effect/src/index.ts"),
           },
         },
         plugins: [turboschema({ runtimeSpecifier: RUNTIME_ENTRY })],

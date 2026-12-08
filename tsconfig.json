@@ -15,31 +15,31 @@
     ],
     "paths": {
       "@turboschema/ir": [
-        "./packages/ir/src/index.ts"
+        "./packages/turboschema-ir/src/index.ts"
       ],
       "@turboschema/runtime": [
-        "./packages/runtime/src/index.ts"
+        "./packages/turboschema-runtime/src/index.ts"
       ],
       "@turboschema/codegen": [
-        "./packages/codegen/src/index.ts"
+        "./packages/turboschema-codegen/src/index.ts"
       ],
       "@turboschema/transform": [
-        "./packages/transform/src/index.ts"
+        "./packages/turboschema-transform/src/index.ts"
       ],
       "@turboschema/vite": [
-        "./packages/vite/src/index.ts"
+        "./packages/turboschema-vite/src/index.ts"
       ],
       "@turboschema/esbuild": [
-        "./packages/esbuild/src/index.ts"
+        "./packages/turboschema-esbuild/src/index.ts"
       ],
       "@turboschema/bun": [
-        "./packages/bun/src/index.ts"
+        "./packages/turboschema-bun/src/index.ts"
       ],
       "@turboschema/rollup": [
-        "./packages/rollup/src/index.ts"
+        "./packages/turboschema-rollup/src/index.ts"
       ],
       "@turboschema/cli": [
-        "./packages/cli/src/index.ts"
+        "./packages/turboschema-cli/src/index.ts"
       ],
       "turboschema": [
         "./packages/turboschema/src/index.ts"
@@ -78,58 +78,58 @@
         "./packages/turboschema/src/typia.ts"
       ],
       "@turboschema/zod": [
-        "./packages/zod/src/index.ts"
+        "./packages/turboschema-zod/src/index.ts"
       ],
       "@turboschema/zod/runtime": [
-        "./packages/zod/src/runtime.ts"
+        "./packages/turboschema-zod/src/runtime.ts"
       ],
       "@turboschema/zod/extractor": [
-        "./packages/zod/src/extract.ts"
+        "./packages/turboschema-zod/src/extract.ts"
       ],
       "@turboschema/valibot": [
-        "./packages/valibot/src/index.ts"
+        "./packages/turboschema-valibot/src/index.ts"
       ],
       "@turboschema/valibot/runtime": [
-        "./packages/valibot/src/runtime.ts"
+        "./packages/turboschema-valibot/src/runtime.ts"
       ],
       "@turboschema/valibot/extractor": [
-        "./packages/valibot/src/extract.ts"
+        "./packages/turboschema-valibot/src/extract.ts"
       ],
       "@turboschema/arktype": [
-        "./packages/arktype/src/index.ts"
+        "./packages/turboschema-arktype/src/index.ts"
       ],
       "@turboschema/arktype/runtime": [
-        "./packages/arktype/src/runtime.ts"
+        "./packages/turboschema-arktype/src/runtime.ts"
       ],
       "@turboschema/arktype/extractor": [
-        "./packages/arktype/src/extract.ts"
+        "./packages/turboschema-arktype/src/extract.ts"
       ],
       "@turboschema/effect": [
-        "./packages/effect/src/index.ts"
+        "./packages/turboschema-effect/src/index.ts"
       ],
       "@turboschema/effect/runtime": [
-        "./packages/effect/src/runtime.ts"
+        "./packages/turboschema-effect/src/runtime.ts"
       ],
       "@turboschema/effect/extractor": [
-        "./packages/effect/src/extract.ts"
+        "./packages/turboschema-effect/src/extract.ts"
       ],
       "@turboschema/yup": [
-        "./packages/yup/src/index.ts"
+        "./packages/turboschema-yup/src/index.ts"
       ],
       "@turboschema/yup/runtime": [
-        "./packages/yup/src/runtime.ts"
+        "./packages/turboschema-yup/src/runtime.ts"
       ],
       "@turboschema/yup/extractor": [
-        "./packages/yup/src/extract.ts"
+        "./packages/turboschema-yup/src/extract.ts"
       ],
       "@turboschema/typia": [
-        "./packages/typia/src/index.ts"
+        "./packages/turboschema-typia/src/index.ts"
       ],
       "@turboschema/typia/runtime": [
-        "./packages/typia/src/runtime.ts"
+        "./packages/turboschema-typia/src/runtime.ts"
       ],
       "@turboschema/typia/extractor": [
-        "./packages/typia/src/extract.ts"
+        "./packages/turboschema-typia/src/extract.ts"
       ]
     }
   },

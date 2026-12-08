@@ -1,3 +1,3 @@
-% Production runtime (`packages/runtime/src/index.ts`) ships inside every
+% Production runtime (`packages/turboschema-runtime/src/index.ts`) ships inside every
 % compiled Worker bundle and must have zero runtime or internal dependencies.
-ts:import(File, _, Specifier, _, Line), matchesRegex(File, "(^|/)packages/runtime/src/index\\.ts$")
+ts:import(File, _, Specifier, _, Line), matchesRegex(File, "(^|/)packages/turboschema-runtime/src/index\\.ts$")

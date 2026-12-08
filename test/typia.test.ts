@@ -25,9 +25,9 @@ import type { IValidation } from "@turboschema/typia";
 import { turboschema } from "@turboschema/vite";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
-const RUNTIME_ENTRY = resolve(REPO_ROOT, "packages/runtime/src/index.ts");
+const RUNTIME_ENTRY = resolve(REPO_ROOT, "packages/turboschema-runtime/src/index.ts");
 const RUNTIME_URL = pathToFileURL(RUNTIME_ENTRY).href;
-const TYPIA_PKG_ENTRY = resolve(REPO_ROOT, "packages/typia/src/index.ts");
+const TYPIA_PKG_ENTRY = resolve(REPO_ROOT, "packages/turboschema-typia/src/index.ts");
 
 let seq = 0;
 

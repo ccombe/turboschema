@@ -17,7 +17,7 @@ import { turboschema } from "@turboschema/vite";
 import { turboschema as umbrellaEsbuild } from "turboschema/esbuild";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
-const RUNTIME_ENTRY = resolve(REPO_ROOT, "packages/runtime/src/index.ts");
+const RUNTIME_ENTRY = resolve(REPO_ROOT, "packages/turboschema-runtime/src/index.ts");
 
 async function loadModule(code: string, dir: string, name: string): Promise<Record<string, unknown>> {
   const file = join(dir, name);

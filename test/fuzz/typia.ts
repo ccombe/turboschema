@@ -46,7 +46,7 @@ import {
 } from "./lib.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "../..");
-const RUNTIME_ENTRY = resolve(REPO_ROOT, "packages/runtime/src/index.ts");
+const RUNTIME_ENTRY = resolve(REPO_ROOT, "packages/turboschema-runtime/src/index.ts");
 const RUNTIME_URL = pathToFileURL(RUNTIME_ENTRY).href;
 
 /* Load official typia@15.5.0 internal runtime predicates dynamically from package root */

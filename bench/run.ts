@@ -19,8 +19,8 @@ import zodAotEsbuild from "zod-aot/esbuild";
 import { turboschemaEsbuild as zodOptEsbuild } from "@turboschema/esbuild";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
-const RUNTIME_ENTRY = resolve(REPO_ROOT, "packages/runtime/src/index.ts");
-const PACKAGE_ENTRY = resolve(REPO_ROOT, "packages/zod/src/index.ts");
+const RUNTIME_ENTRY = resolve(REPO_ROOT, "packages/turboschema-runtime/src/index.ts");
+const PACKAGE_ENTRY = resolve(REPO_ROOT, "packages/turboschema-zod/src/index.ts");
 
 const SCHEMA_SRC = `
 import { z } from "zod";

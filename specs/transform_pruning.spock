@@ -19,7 +19,7 @@
 //      local binding is never rewritten to a top-level schema.
 //   5. dead_pure_schemas_cleaned: once converged, unused pure schema `Good` is pruned.
 //
-// Code: packages/transform/src/index.ts.
+// Code: packages/turboschema-transform/src/index.ts.
 
 const EXCLUDE_PARSE_FROM_PURE: Bool;
 const CHECK_SHADOWED_SCHEMA_ARG: Bool;

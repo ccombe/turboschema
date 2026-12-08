@@ -30,13 +30,13 @@ import zodAotEsbuild from "zod-aot/esbuild";
 import { turboschemaEsbuild } from "@turboschema/esbuild";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
-const RUNTIME_ENTRY = resolve(REPO_ROOT, "packages/runtime/src/index.ts");
-const ZOD_PKG_ENTRY = resolve(REPO_ROOT, "packages/zod/src/index.ts");
-const VALIBOT_PKG_ENTRY = resolve(REPO_ROOT, "packages/valibot/src/index.ts");
-const ARKTYPE_PKG_ENTRY = resolve(REPO_ROOT, "packages/arktype/src/index.ts");
-const EFFECT_PKG_ENTRY = resolve(REPO_ROOT, "packages/effect/src/index.ts");
-const YUP_PKG_ENTRY = resolve(REPO_ROOT, "packages/yup/src/index.ts");
-const TYPIA_PKG_ENTRY = resolve(REPO_ROOT, "packages/typia/src/index.ts");
+const RUNTIME_ENTRY = resolve(REPO_ROOT, "packages/turboschema-runtime/src/index.ts");
+const ZOD_PKG_ENTRY = resolve(REPO_ROOT, "packages/turboschema-zod/src/index.ts");
+const VALIBOT_PKG_ENTRY = resolve(REPO_ROOT, "packages/turboschema-valibot/src/index.ts");
+const ARKTYPE_PKG_ENTRY = resolve(REPO_ROOT, "packages/turboschema-arktype/src/index.ts");
+const EFFECT_PKG_ENTRY = resolve(REPO_ROOT, "packages/turboschema-effect/src/index.ts");
+const YUP_PKG_ENTRY = resolve(REPO_ROOT, "packages/turboschema-yup/src/index.ts");
+const TYPIA_PKG_ENTRY = resolve(REPO_ROOT, "packages/turboschema-typia/src/index.ts");
 
 const WORKERD_BIN_RAW = process.env.WORKERD_BIN ?? "workerd";
 const ISOLATE_REPLICAS = 16;

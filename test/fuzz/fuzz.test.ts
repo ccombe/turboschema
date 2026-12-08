@@ -48,7 +48,7 @@ import { buildCompiledParser, buildCompiledStringifier } from "../helpers.ts";
 
 z.config({ jitless: true });
 
-const RUNTIME_ENTRY = resolve(import.meta.dir, "../../packages/runtime/src/index.ts");
+const RUNTIME_ENTRY = resolve(import.meta.dir, "../../packages/turboschema-runtime/src/index.ts");
 const NODE_MODULES_DIR = resolve(import.meta.dir, "../../node_modules");
 
 function assertNoTsSyntaxErrors(code: string, fileName: string): void {

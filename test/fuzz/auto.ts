@@ -20,9 +20,9 @@ import { transformSource, type TurboSchemaTransformOptions } from "@turboschema/
 import { compareOutputs } from "./lib.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "../..");
-const RUNTIME_ENTRY = resolve(REPO_ROOT, "packages/runtime/src/index.ts");
-const ZOD_OPT_ENTRY = resolve(REPO_ROOT, "packages/zod/src/index.ts");
-const VALIBOT_OPT_ENTRY = resolve(REPO_ROOT, "packages/valibot/src/index.ts");
+const RUNTIME_ENTRY = resolve(REPO_ROOT, "packages/turboschema-runtime/src/index.ts");
+const ZOD_OPT_ENTRY = resolve(REPO_ROOT, "packages/turboschema-zod/src/index.ts");
+const VALIBOT_OPT_ENTRY = resolve(REPO_ROOT, "packages/turboschema-valibot/src/index.ts");
 const NODE_MODULES_DIR = resolve(REPO_ROOT, "node_modules");
 
 function assertValidTs(code: string, fileName: string): void {

@@ -10,7 +10,7 @@
 // Invariant: compiled acceptance matches the exact Zod v4 or Valibot v1
 // reference semantics for every combination of branch wrappers and keys.
 //
-// Code: packages/codegen/src/emit-parse.ts (canRejectKeys, emitRejectsKeyExpr, intersection).
+// Code: packages/turboschema-codegen/src/emit-parse.ts (canRejectKeys, emitRejectsKeyExpr, intersection).
 
 const IS_ZOD: Bool;
 const PROPAGATE_WRAPPERS: Bool;

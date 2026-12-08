@@ -11,7 +11,7 @@
 //      present schema key is an own enumerable property (otherwise Zod/Valibot
 //      materialize a fresh plain object with enumerable properties).
 //
-// Code: packages/codegen/src/emit-parse.ts (emitObjectBody).
+// Code: packages/turboschema-codegen/src/emit-parse.ts (emitObjectBody).
 
 const VERIFY_EACH_KEY: Bool;
 const CHECK_ENUM_ZERO_COPY: Bool;

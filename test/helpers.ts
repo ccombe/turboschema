@@ -7,7 +7,7 @@ import type { $ZodType, output as ZodOutput } from "zod/v4/core";
 import { compileSchemaToCode } from "@turboschema/zod/extractor";
 import type { CompiledJsonParser, CompiledParser } from "@turboschema/runtime";
 
-const RUNTIME_URL = pathToFileURL(resolve(import.meta.dir, "../packages/runtime/src/index.ts")).href;
+const RUNTIME_URL = pathToFileURL(resolve(import.meta.dir, "../packages/turboschema-runtime/src/index.ts")).href;
 let seq = 0;
 
 async function loadDefaultExport(code: string): Promise<unknown> {
