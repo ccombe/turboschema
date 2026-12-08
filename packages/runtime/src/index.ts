@@ -88,6 +88,7 @@ export function createJsonParser<T>(parser: CompiledParser<T>): CompiledJsonPars
 export const ZodOptError = TurboSchemaError;
 export const ValibotOptError = TurboSchemaError;
 export const ArkTypeOptError = TurboSchemaError;
+export const EffectOptError = TurboSchemaError;
 
 function parsePathSegments(path: string): Array<string | number> {
   if (path === "$" || path === "") return [];

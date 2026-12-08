@@ -91,6 +91,15 @@
       ],
       "@turboschema/arktype/extractor": [
         "./packages/arktype/src/extract.ts"
+      ],
+      "@turboschema/effect": [
+        "./packages/effect/src/index.ts"
+      ],
+      "@turboschema/effect/runtime": [
+        "./packages/effect/src/runtime.ts"
+      ],
+      "@turboschema/effect/extractor": [
+        "./packages/effect/src/extract.ts"
       ]
     }
   },

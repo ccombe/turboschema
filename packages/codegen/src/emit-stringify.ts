@@ -54,7 +54,10 @@ function canOmitInObject(
     case "void":
     case "any":
     case "unknown":
+    case "not_nullable":
       return true;
+    case "builtin_transform":
+      return n.op === "parse_json";
     case "literal":
       return n.values.includes(undefined);
     case "nullable":
@@ -97,6 +100,12 @@ function isConstCompatibleWithNode(
   switch (n.kind) {
     case "any":
     case "unknown":
+      return true;
+    case "not_nullable":
+      return !(expr.kind === "primitive" && (expr.value === null || expr.value === undefined));
+    case "builtin_transform":
+      if (n.op === "number_from_string") return expr.kind === "primitive" && typeof expr.value === "number";
+      if (n.op === "date_from_string" || n.op === "date_from_number") return expr.kind === "date";
       return true;
     case "string":
       return expr.kind === "primitive" && typeof expr.value === "string";
@@ -297,6 +306,15 @@ export function emitStringifierModule(ir: CompiledIR, options: EmitStringifyOpti
         break;
       case "date":
         lines.push(`  return Number.isNaN(v.getTime()) ? "null" : '"' + v.toISOString() + '"';`);
+        break;
+      case "builtin_transform":
+        if (node.op === "number_from_string") {
+          lines.push(`  return Number.isFinite(v) ? "" + v : "null";`);
+        } else if (node.op === "date_from_string" || node.op === "date_from_number") {
+          lines.push(`  return Number.isNaN(v.getTime()) ? "null" : '"' + v.toISOString() + '"';`);
+        } else {
+          lines.push(`  return JSON.stringify(v);`);
+        }
         break;
       case "literal":
       case "enum":

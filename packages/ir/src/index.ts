@@ -38,8 +38,19 @@ export type StringCheckIR =
   | { readonly kind: "credit_card" }
   | { readonly kind: "iban" }
   | {
+      readonly kind: "string_pred";
+      readonly pred: "trimmed" | "lowercased" | "uppercased" | "capitalized" | "uncapitalized";
+    }
+  | {
       readonly kind: "overwrite";
-      readonly op: "trim" | "trimStart" | "trimEnd" | "toLowerCase" | "toUpperCase";
+      readonly op:
+        | "trim"
+        | "trimStart"
+        | "trimEnd"
+        | "toLowerCase"
+        | "toUpperCase"
+        | "capitalize"
+        | "uncapitalize";
     };
 
 export type NumberFormatIR = "integer" | "safeint" | "int32" | "uint32" | "float32" | "float64";
@@ -118,12 +129,20 @@ export type IRNode =
       readonly kind: "number";
       readonly coerce: boolean;
       readonly checks: ReadonlyArray<NumberCheckIR>;
-      /** When true, ±Infinity are accepted (Valibot v.number() semantics unless v.finite() is added). */
+      /** When true, ±Infinity are accepted (Valibot v.number() / Effect Schema.Number semantics). */
       readonly allowInfinity?: boolean;
+      /** When true, NaN is also accepted on the base type check (Effect Schema.Number semantics). */
+      readonly allowNaN?: boolean;
     }
   | { readonly kind: "bigint"; readonly coerce: boolean; readonly checks: ReadonlyArray<BigIntCheckIR> }
   | { readonly kind: "boolean"; readonly coerce: boolean }
-  | { readonly kind: "date"; readonly coerce: boolean; readonly checks: ReadonlyArray<DateCheckIR> }
+  | {
+      readonly kind: "date";
+      readonly coerce: boolean;
+      readonly checks: ReadonlyArray<DateCheckIR>;
+      /** When true, Invalid Date passes the base instanceof check (Effect Schema.DateFromSelf semantics). */
+      readonly allowInvalid?: boolean;
+    }
   | { readonly kind: "null" }
   | { readonly kind: "undefined" }
   | { readonly kind: "void" }
@@ -145,6 +164,10 @@ export type IRNode =
       readonly acceptsFunction?: boolean;
       /** When true, extra-key checks iterate own enumerable keys only (ArkType semantics). */
       readonly ownKeysOnly?: boolean;
+      /** When true, optional properties check Object.hasOwn() rather than `in` (Effect TypeLiteral semantics). */
+      readonly optionalOwnKeysOnly?: boolean;
+      /** When true, required keys whose schema accepts undefined do not reject missing keys (Effect non-exact TypeLiteral semantics). */
+      readonly allowMissingUndefinedRequired?: boolean;
     }
   | { readonly kind: "array"; readonly element: NodeId; readonly checks: ReadonlyArray<LengthCheckIR> }
   | {
@@ -163,6 +186,10 @@ export type IRNode =
       readonly requiredKeys: ReadonlyArray<string | number> | null;
       /** When true, skips raw __proto__, constructor, prototype keys and validates values before writing (Valibot v.record()). */
       readonly skipProtoKeys?: boolean;
+      /** When true, keys failing the key schema are ignored/stripped instead of failing (Effect Record default onExcessProperty: "ignore"). */
+      readonly skipInvalidKeys?: boolean;
+      /** When true, uses non-null non-array object check and string-only keys (Effect Predicate.isRecord semantics). */
+      readonly looseObjectGuard?: boolean;
     }
   | {
       readonly kind: "set";
@@ -182,10 +209,12 @@ export type IRNode =
   | {
       readonly kind: "optional";
       readonly inner: NodeId;
-      /** When true, only missing object keys are allowed; explicit undefined is rejected (Valibot v.exactOptional()). */
+      /** When true, only missing object keys are allowed; explicit undefined is rejected (Valibot v.exactOptional() / Effect optionalWith({ exact: true })). */
       readonly exact?: boolean;
       /** When true, does not bubble up inner defaults/fallbacks in object optionality (Valibot). */
       readonly shallow?: boolean;
+      /** When true, explicit null input on an object property is omitted from output (Effect optionalWith({ nullable: true })). */
+      readonly omitNull?: boolean;
     }
   | {
       readonly kind: "nullable";
@@ -194,13 +223,16 @@ export type IRNode =
       readonly shallow?: boolean;
     }
   | { readonly kind: "nonoptional"; readonly inner: NodeId }
+  | { readonly kind: "not_nullable" }
   | { readonly kind: "readonly"; readonly inner: NodeId }
   | {
       readonly kind: "default";
       readonly inner: NodeId;
       readonly value: ConstExprIR;
-      /** When true, default applies only when an object key is missing, not when explicitly undefined (ArkType semantics). */
+      /** When true, only missing keys trigger the default; explicit undefined is validated against inner (ArkType / Effect exact default). */
       readonly exact?: boolean;
+      /** When true, explicit null also triggers the default (Effect optionalWith({ nullable: true, default })). */
+      readonly nullAsDefault?: boolean;
     }
   | {
       readonly kind: "prefault";
@@ -232,8 +264,11 @@ export type IRNode =
       /** When true, preserves branch strictness and merges NaN with NaN (Valibot v.intersect()). */
       readonly preserveStrict?: boolean;
     }
-
-  | { readonly kind: "pipe"; readonly in: NodeId; readonly out: NodeId };
+  | { readonly kind: "pipe"; readonly in: NodeId; readonly out: NodeId }
+  | {
+      readonly kind: "builtin_transform";
+      readonly op: "number_from_string" | "date_from_string" | "date_from_number" | "parse_json";
+    };
 
 export type OptInKind = "optional" | "defaulted" | undefined;
 export type OptOutKind = "optional" | undefined;
@@ -600,12 +635,19 @@ export function computeMutates(
         }
         break;
       }
+      case "record":
+        if (n.skipInvalidKeys) mutates[i] = true;
+        break;
+      case "optional":
+        if (n.omitNull) mutates[i] = true;
+        break;
       case "default":
       case "prefault":
       case "catch":
       case "readonly":
       case "intersection":
       case "pipe":
+      case "builtin_transform":
         mutates[i] = true;
         break;
       default:

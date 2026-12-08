@@ -30,13 +30,18 @@ import {
 } from "@turboschema/codegen";
 import { TurboSchemaCompileError, type CompiledIR } from "@turboschema/ir";
 
+export interface ExtractOptions {
+  readonly side?: "decode" | "type";
+  readonly onExcessProperty?: "ignore" | "error" | "preserve";
+}
+
 export interface SchemaFrontend {
   readonly name: string;
   readonly packageNames: ReadonlyArray<string>;
   readonly schemaImportSpecifiers: ReadonlyArray<string>;
   readonly defaultRuntimeSpecifier: string;
   match(schema: unknown): boolean;
-  extract(schema: unknown): CompiledIR;
+  extract(schema: unknown, options?: ExtractOptions): CompiledIR;
   /** Optional input-only extractor for type-guard methods that skip morphs (e.g. ArkType `.allows()`). */
   extractAllows?(schema: unknown): CompiledIR;
 }
@@ -74,7 +79,7 @@ export interface TurboSchemaTransformOptions {
 export type ZodOptTransformOptions = TurboSchemaTransformOptions;
 
 const BUILTIN_FRONTEND_LOADERS: ReadonlyArray<{
-  readonly id: "zod" | "valibot" | "arktype";
+  readonly id: "zod" | "valibot" | "arktype" | "effect";
   readonly packageNames: ReadonlyArray<string>;
   readonly autoTriggers: ReadonlyArray<string>;
   readonly load: () => Promise<SchemaFrontend | null>;
@@ -113,6 +118,19 @@ const BUILTIN_FRONTEND_LOADERS: ReadonlyArray<{
       try {
         const mod = await import("@turboschema/arktype/extractor");
         return mod.arktypeFrontend;
+      } catch {
+        return null;
+      }
+    },
+  },
+  {
+    id: "effect",
+    packageNames: ["@turboschema/effect", "turboschema/effect"],
+    autoTriggers: ["effect"],
+    async load() {
+      try {
+        const mod = await import("@turboschema/effect/extractor");
+        return mod.effectFrontend;
       } catch {
         return null;
       }
@@ -838,9 +856,10 @@ function pickLocalVarPrefix(sourceText: string): string {
 interface AutoCallSite {
   readonly callNode: ts.CallExpression;
   readonly schemaNode: ts.Expression;
-  readonly inputNode: ts.Expression;
-  readonly method: "parse" | "safeParse" | "is" | "apply";
-  readonly style: "zod" | "valibot" | "arktype";
+  readonly inputNode?: ts.Expression;
+  readonly method: "parse" | "safeParse" | "is" | "apply" | "asserts";
+  readonly style: "zod" | "valibot" | "arktype" | "effect";
+  readonly extractOptions?: ExtractOptions;
 }
 
 interface ArkErrorCheckSite {
@@ -864,6 +883,33 @@ const ARKTYPE_AUTO_METHODS: Record<string, "parse" | "is"> = {
   allows: "is",
 };
 
+const EFFECT_AUTO_METHODS: Record<string, "parse" | "is" | "asserts"> = {
+  decodeUnknownSync: "parse",
+  decodeSync: "parse",
+  is: "is",
+  asserts: "asserts",
+};
+
+function parseStaticEffectParseOptions(
+  expr: ts.Expression,
+): { readonly onExcessProperty?: "ignore" | "error" | "preserve" } | null {
+  if (!ts.isObjectLiteralExpression(expr)) return null;
+  let onExcessProperty: "ignore" | "error" | "preserve" | undefined;
+  for (const prop of expr.properties) {
+    if (!ts.isPropertyAssignment(prop)) return null;
+    const key = ts.isIdentifier(prop.name)
+      ? prop.name.text
+      : ts.isStringLiteral(prop.name)
+        ? prop.name.text
+        : null;
+    if (key !== "onExcessProperty") return null;
+    if (!ts.isStringLiteral(prop.initializer)) return null;
+    const val = prop.initializer.text;
+    if (val !== "ignore" && val !== "error" && val !== "preserve") return null;
+    onExcessProperty = val;
+  }
+  return { onExcessProperty };
+}
 const NON_SCHEMA_GLOBALS = new Set<string>([
   "JSON",
   "Date",
@@ -1001,6 +1047,9 @@ function findAutoImports(
   valibotNamespaces: Set<string>;
   valibotNamedFns: Map<string, "parse" | "safeParse" | "is">;
   valibotImportDecls: Set<ts.ImportDeclaration>;
+  effectNamespaces: Set<string>;
+  effectNamedFns: Map<string, "parse" | "is" | "asserts">;
+  effectImportDecls: Set<ts.ImportDeclaration>;
   zodBindings: Set<string>;
   zodImportDecls: Set<ts.ImportDeclaration>;
   externalZodCandidates: Set<string>;
@@ -1015,6 +1064,9 @@ function findAutoImports(
   const valibotNamespaces = new Set<string>();
   const valibotNamedFns = new Map<string, "parse" | "safeParse" | "is">();
   const valibotImportDecls = new Set<ts.ImportDeclaration>();
+  const effectNamespaces = new Set<string>();
+  const effectNamedFns = new Map<string, "parse" | "is" | "asserts">();
+  const effectImportDecls = new Set<ts.ImportDeclaration>();
   const zodBindings = new Set<string>();
   const zodImportDecls = new Set<ts.ImportDeclaration>();
   const externalZodCandidates = new Set<string>();
@@ -1043,6 +1095,29 @@ function findAutoImports(
           const importedName = el.propertyName ? el.propertyName.text : el.name.text;
           const fn = VALIBOT_AUTO_METHODS[importedName];
           if (fn) valibotNamedFns.set(el.name.text, fn);
+        }
+      }
+    } else if (spec === "effect/Schema") {
+      effectImportDecls.add(stmt);
+      if (clause.namedBindings && ts.isNamespaceImport(clause.namedBindings)) {
+        effectNamespaces.add(clause.namedBindings.name.text);
+      } else if (clause.namedBindings && ts.isNamedImports(clause.namedBindings)) {
+        for (const el of clause.namedBindings.elements) {
+          if (el.isTypeOnly) continue;
+          const importedName = el.propertyName ? el.propertyName.text : el.name.text;
+          const fn = EFFECT_AUTO_METHODS[importedName];
+          if (fn) effectNamedFns.set(el.name.text, fn);
+        }
+      }
+    } else if (spec === "effect") {
+      if (clause.namedBindings && ts.isNamedImports(clause.namedBindings)) {
+        for (const el of clause.namedBindings.elements) {
+          if (el.isTypeOnly) continue;
+          const importedName = el.propertyName ? el.propertyName.text : el.name.text;
+          if (importedName === "Schema") {
+            effectNamespaces.add(el.name.text);
+            effectImportDecls.add(stmt);
+          }
         }
       }
     } else if (isZodSpecifier(spec)) {
@@ -1106,6 +1181,9 @@ function findAutoImports(
     valibotNamespaces,
     valibotNamedFns,
     valibotImportDecls,
+    effectNamespaces,
+    effectNamedFns,
+    effectImportDecls,
     zodBindings,
     zodImportDecls,
     externalZodCandidates,
@@ -1288,6 +1366,7 @@ function findAutoCalls(
   hasZodFrontend: boolean,
   hasValibotFrontend: boolean,
   hasArkTypeFrontend: boolean,
+  hasEffectFrontend: boolean,
 ): { calls: AutoCallSite[]; arkErrorChecks: ArkErrorCheckSite[] } {
   const calls: AutoCallSite[] = [];
   const arkErrorChecks: ArkErrorCheckSite[] = [];
@@ -1316,6 +1395,50 @@ function findAutoCalls(
 
     if (ts.isCallExpression(node) && !ts.isOptionalChain(node)) {
       const expr = node.expression;
+
+      // 0. Effect Schema auto-calls:
+      //    Schema.decodeUnknownSync(S), Schema.decodeSync(S), Schema.is(S), Schema.asserts(S)
+      //    (both curried `const fn = Schema.decodeUnknownSync(S)` and immediate `Schema.decodeUnknownSync(S)(x)`).
+      if (
+        hasEffectFrontend &&
+        (node.arguments.length === 1 || node.arguments.length === 2)
+      ) {
+        const arg0 = node.arguments[0];
+        const arg1 = node.arguments[1];
+        if (arg0 && !ts.isSpreadElement(arg0) && (!arg1 || !ts.isSpreadElement(arg1))) {
+          let method: "parse" | "is" | "asserts" | undefined;
+          if (ts.isIdentifier(expr) && !shadowed.has(expr.text)) {
+            method = autoImports.effectNamedFns.get(expr.text);
+          } else if (
+            ts.isPropertyAccessExpression(expr) &&
+            ts.isIdentifier(expr.expression) &&
+            !shadowed.has(expr.expression.text) &&
+            autoImports.effectNamespaces.has(expr.expression.text)
+          ) {
+            method = EFFECT_AUTO_METHODS[expr.name.text];
+          }
+          if (method) {
+            const hasRuntimeOverrideArgs =
+              ts.isCallExpression(node.parent) &&
+              node.parent.expression === node &&
+              node.parent.arguments.length > 1;
+            const parsedOpts = arg1 ? parseStaticEffectParseOptions(arg1) : {};
+            if (!hasRuntimeOverrideArgs && parsedOpts !== null) {
+              calls.push({
+                callNode: node,
+                schemaNode: arg0,
+                method,
+                style: "effect",
+                extractOptions: {
+                  side: method === "parse" ? "decode" : "type",
+                  onExcessProperty: parsedOpts.onExcessProperty,
+                },
+              });
+              return;
+            }
+          }
+        }
+      }
 
       // 1. Valibot auto-calls: v.parse(schema, input) / parse(schema, input) (exact 2 non-spread args)
       if (hasValibotFrontend && node.arguments.length === 2) {
@@ -1523,10 +1646,12 @@ export async function transformSource(
   let zodFrontendRef: SchemaFrontend | undefined;
   let valibotFrontendRef: SchemaFrontend | undefined;
   let arktypeFrontendRef: SchemaFrontend | undefined;
+  let effectFrontendRef: SchemaFrontend | undefined;
   for (const fe of frontends) {
     if (fe.schemaImportSpecifiers.includes("zod")) zodFrontendRef = fe;
     if (fe.schemaImportSpecifiers.includes("valibot")) valibotFrontendRef = fe;
     if (fe.schemaImportSpecifiers.includes("arktype")) arktypeFrontendRef = fe;
+    if (fe.schemaImportSpecifiers.includes("effect/Schema")) effectFrontendRef = fe;
     for (const pkg of fe.packageNames) {
       packageNames.add(pkg);
       frontendByPkg.set(pkg, fe);
@@ -1576,6 +1701,7 @@ export async function transformSource(
         zodFrontendRef !== undefined,
         valibotFrontendRef !== undefined,
         arktypeFrontendRef !== undefined,
+        effectFrontendRef !== undefined,
       )
     : { calls: [], arkErrorChecks: [] };
   const autoCalls = autoDiscovery.calls;
@@ -1694,7 +1820,9 @@ export async function transformSource(
           ? zodFrontendRef
           : call.style === "valibot"
             ? valibotFrontendRef
-            : arktypeFrontendRef;
+            : call.style === "arktype"
+              ? arktypeFrontendRef
+              : effectFrontendRef;
       if (!frontend || !frontend.match(evalRes.value)) {
         // Not an actual schema of this library (e.g. a non-schema helper with a .parse() method)
         continue;
@@ -1706,7 +1834,7 @@ export async function transformSource(
         const ir =
           call.style === "arktype" && call.method === "is" && frontend.extractAllows
             ? frontend.extractAllows(evalRes.value)
-            : frontend.extract(evalRes.value);
+            : frontend.extract(evalRes.value, call.extractOptions);
         const runtimeSpecifier = options.runtimeSpecifier ?? "@turboschema/runtime";
         compiledCode = compileIRToCode(ir, {
           target: "parser",
@@ -1739,7 +1867,13 @@ export async function transformSource(
         if (call.style === "arktype" && call.method === "apply") {
           arktypeApplyCompiled = true;
         }
-      } else {
+      } else if (call.style === "effect") {
+        // Replace curried `Schema.decodeUnknownSync(S)` / `Schema.is(S)` / `Schema.asserts(S)` -> `__turboschema_0.parse` / `.is` / `.asserts`
+        const start = call.callNode.getStart(sf);
+        const end = call.callNode.getEnd();
+        excludedSpans.push({ start, end });
+        edits.push({ start, end, replacement: `${localVar}.${call.method}` });
+      } else if (call.inputNode) {
         // Replace `v.parse(Schema, ` -> `__turboschema_0.parse(`, keeping `input)` untouched
         const start = call.callNode.getStart(sf);
         const end = call.inputNode.getStart(sf);
@@ -1828,6 +1962,7 @@ export async function transformSource(
   const prunableImportDecls = new Set<ts.ImportDeclaration>(importDecls);
   if (autoImports) {
     for (const d of autoImports.valibotImportDecls) prunableImportDecls.add(d);
+    for (const d of autoImports.effectImportDecls) prunableImportDecls.add(d);
     for (const d of autoImports.zodImportDecls) prunableImportDecls.add(d);
     for (const d of autoImports.arktypeImportDecls) prunableImportDecls.add(d);
     for (const d of autoImports.externalImportDecls) prunableImportDecls.add(d);

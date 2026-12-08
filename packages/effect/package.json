@@ -1,0 +1,21 @@
+{
+  "name": "@turboschema/effect",
+  "version": "0.1.0",
+  "description": "Effect Schema (v3) frontend for turboschema — dev/test Effect wrapper + AOT extractor",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts",
+    "./runtime": "./src/runtime.ts",
+    "./extractor": "./src/extract.ts"
+  },
+  "dependencies": {
+    "@turboschema/ir": "workspace:*",
+    "@turboschema/codegen": "workspace:*",
+    "@turboschema/runtime": "workspace:*"
+  },
+  "peerDependencies": {
+    "effect": "^3.10.0"
+  },
+  "license": "MIT"
+}
