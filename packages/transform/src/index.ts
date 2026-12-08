@@ -3,7 +3,8 @@
  *
  * Strategy:
  *  1. Parse source file with TypeScript's parser to find compile / compileJson /
- *     compileStringify calls imported from "zod-opt" (or configured packageName).
+ *     compileStringify calls imported from "zod-opt" (or configured packageName),
+ *     respecting lexical shadowing.
  *  2. For each call site, compute the minimal transitive AST dependency slice needed
  *     to evaluate the schema argument — so files importing `cloudflare:workers` or
  *     DurableObject classes never fail during build-time evaluation.
@@ -11,7 +12,7 @@
  *     in Node/Bun to obtain the live Zod v4 schema object.
  *  4. Compile the schema via compileSchemaToCode() into a zero-eval, zero-zod module.
  *  5. Rewrite the call site to import the compiled virtual module, and prune any
- *     now-unreferenced non-exported schema imports / local consts so bundlers
+ *     now-unreferenced non-exported schema imports / local consts / helpers so bundlers
  *     tree-shake `zod` 100% out of the production bundle.
  */
 
@@ -67,6 +68,31 @@ interface TextEdit {
   readonly replacement: string;
 }
 
+function collectBindingNames(name: ts.BindingName, out: Set<string>): void {
+  if (ts.isIdentifier(name)) {
+    out.add(name.text);
+  } else if (ts.isObjectBindingPattern(name) || ts.isArrayBindingPattern(name)) {
+    for (const el of name.elements) {
+      if (ts.isBindingElement(el)) collectBindingNames(el.name, out);
+    }
+  }
+}
+
+function collectBlockDeclaredNames(stmts: ts.NodeArray<ts.Statement>, out: Set<string>): void {
+  for (const stmt of stmts) {
+    if (ts.isVariableStatement(stmt)) {
+      for (const decl of stmt.declarationList.declarations) {
+        collectBindingNames(decl.name, out);
+      }
+    } else if (
+      (ts.isFunctionDeclaration(stmt) || ts.isClassDeclaration(stmt) || ts.isEnumDeclaration(stmt)) &&
+      stmt.name
+    ) {
+      out.add(stmt.name.text);
+    }
+  }
+}
+
 function findMacroImports(
   sf: ts.SourceFile,
   packageName: string,
@@ -114,15 +140,16 @@ function findMacroCalls(
 ): MacroCallSite[] {
   const calls: MacroCallSite[] = [];
 
-  function walk(node: ts.Node): void {
+  function walk(node: ts.Node, shadowed: ReadonlySet<string>): void {
     if (ts.isCallExpression(node) && node.arguments.length >= 1) {
       const expr = node.expression;
       let target: CompileTarget | undefined;
-      if (ts.isIdentifier(expr)) {
+      if (ts.isIdentifier(expr) && !shadowed.has(expr.text)) {
         target = named.get(expr.text)?.target;
       } else if (
         ts.isPropertyAccessExpression(expr) &&
         ts.isIdentifier(expr.expression) &&
+        !shadowed.has(expr.expression.text) &&
         namespaces.has(expr.expression.text)
       ) {
         target = MACRO_TARGETS[expr.name.text];
@@ -137,44 +164,61 @@ function findMacroCalls(
         return;
       }
     }
-    ts.forEachChild(node, walk);
+
+    let nextShadowed = shadowed;
+    if (
+      ts.isArrowFunction(node) ||
+      ts.isFunctionExpression(node) ||
+      ts.isFunctionDeclaration(node) ||
+      ts.isMethodDeclaration(node) ||
+      ts.isConstructorDeclaration(node) ||
+      ts.isGetAccessorDeclaration(node) ||
+      ts.isSetAccessorDeclaration(node)
+    ) {
+      const added = new Set<string>(shadowed);
+      if (
+        (ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node)) &&
+        node.name &&
+        node.parent !== sf
+      ) {
+        added.add(node.name.text);
+      }
+      for (const param of node.parameters) collectBindingNames(param.name, added);
+      nextShadowed = added;
+    } else if (ts.isBlock(node)) {
+      const added = new Set<string>(shadowed);
+      collectBlockDeclaredNames(node.statements, added);
+      nextShadowed = added;
+    } else if (ts.isCatchClause(node) && node.variableDeclaration) {
+      const added = new Set<string>(shadowed);
+      collectBindingNames(node.variableDeclaration.name, added);
+      nextShadowed = added;
+    } else if (
+      (ts.isForStatement(node) || ts.isForInStatement(node) || ts.isForOfStatement(node)) &&
+      node.initializer &&
+      ts.isVariableDeclarationList(node.initializer)
+    ) {
+      const added = new Set<string>(shadowed);
+      for (const decl of node.initializer.declarations) collectBindingNames(decl.name, added);
+      nextShadowed = added;
+    }
+
+    ts.forEachChild(node, (child) => walk(child, nextShadowed));
   }
 
-  walk(sf);
+  walk(sf, new Set<string>());
   return calls;
 }
 
 /**
- * Collects identifier names referenced as values inside a node (ignoring property access
- * right-hand names, type positions, and locally declared parameter/variable names).
+ * Collects free identifier names referenced as values inside a node (ignoring property access
+ * right-hand names, type positions, and lexically scoped local parameter/variable names).
  */
 function collectReferencedIdentifiers(root: ts.Node): Set<string> {
   const refs = new Set<string>();
-  const locals = new Set<string>();
 
-  function collectBindingNames(name: ts.BindingName): void {
-    if (ts.isIdentifier(name)) {
-      locals.add(name.text);
-    } else if (ts.isObjectBindingPattern(name) || ts.isArrayBindingPattern(name)) {
-      for (const el of name.elements) {
-        if (ts.isBindingElement(el)) collectBindingNames(el.name);
-      }
-    }
-  }
-
-  function walk(node: ts.Node): void {
+  function walk(node: ts.Node, scope: ReadonlySet<string>): void {
     if (ts.isTypeNode(node)) return;
-
-    if (
-      ts.isArrowFunction(node) ||
-      ts.isFunctionExpression(node) ||
-      ts.isFunctionDeclaration(node)
-    ) {
-      for (const param of node.parameters) collectBindingNames(param.name);
-    }
-    if (ts.isVariableDeclaration(node) && node !== root) {
-      collectBindingNames(node.name);
-    }
 
     if (ts.isIdentifier(node)) {
       const parent = node.parent;
@@ -183,20 +227,65 @@ function collectReferencedIdentifiers(root: ts.Node): Set<string> {
         ((ts.isPropertyAccessExpression(parent) && parent.name === node) ||
           (ts.isPropertyAssignment(parent) && parent.name === node) ||
           (ts.isMethodDeclaration(parent) && parent.name === node) ||
+          (ts.isBindingElement(parent) && parent.propertyName === node) ||
           (ts.isImportSpecifier(parent) && parent.propertyName === node) ||
           (ts.isTypeReferenceNode(parent) && parent.typeName === node))
       ) {
         return;
       }
-      refs.add(node.text);
+      if (!scope.has(node.text)) {
+        refs.add(node.text);
+      }
       return;
     }
 
-    ts.forEachChild(node, walk);
+    let nextScope = scope;
+    if (
+      ts.isArrowFunction(node) ||
+      ts.isFunctionExpression(node) ||
+      ts.isFunctionDeclaration(node) ||
+      ts.isMethodDeclaration(node) ||
+      ts.isConstructorDeclaration(node) ||
+      ts.isGetAccessorDeclaration(node) ||
+      ts.isSetAccessorDeclaration(node)
+    ) {
+      const added = new Set<string>(scope);
+      if ((ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node)) && node.name) {
+        added.add(node.name.text);
+      }
+      for (const param of node.parameters) collectBindingNames(param.name, added);
+      nextScope = added;
+    } else if (ts.isBlock(node)) {
+      const added = new Set<string>(scope);
+      collectBlockDeclaredNames(node.statements, added);
+      nextScope = added;
+    } else if (ts.isCatchClause(node) && node.variableDeclaration) {
+      const added = new Set<string>(scope);
+      collectBindingNames(node.variableDeclaration.name, added);
+      nextScope = added;
+    } else if (
+      (ts.isForStatement(node) || ts.isForInStatement(node) || ts.isForOfStatement(node)) &&
+      node.initializer &&
+      ts.isVariableDeclarationList(node.initializer)
+    ) {
+      const added = new Set<string>(scope);
+      for (const decl of node.initializer.declarations) collectBindingNames(decl.name, added);
+      nextScope = added;
+    } else if (ts.isVariableDeclaration(node) && node !== root) {
+      // Only traverse the initializer (not the binding pattern LHS!)
+      if (node.initializer) walk(node.initializer, scope);
+      return;
+    }
+
+    if (ts.isVariableDeclaration(node) && node === root) {
+      if (node.initializer) walk(node.initializer, scope);
+      return;
+    }
+
+    ts.forEachChild(node, (child) => walk(child, nextScope));
   }
 
-  walk(root);
-  for (const local of locals) refs.delete(local);
+  walk(root, new Set<string>());
   return refs;
 }
 
@@ -236,8 +325,10 @@ function indexTopLevelBindings(sf: ts.SourceFile): Map<string, TopLevelBinding> 
     } else if (ts.isVariableStatement(stmt)) {
       const exported = hasExportModifier(stmt);
       for (const decl of stmt.declarationList.declarations) {
-        if (ts.isIdentifier(decl.name)) {
-          map.set(decl.name.text, { name: decl.name.text, stmt, declNode: decl, exported });
+        const names = new Set<string>();
+        collectBindingNames(decl.name, names);
+        for (const name of names) {
+          map.set(name, { name, stmt, declNode: decl, exported });
         }
       }
     } else if (
@@ -267,6 +358,7 @@ function buildEvaluationSlice(
   bindings: Map<string, TopLevelBinding>,
 ): { sliceCode: string; usedTopLevelNames: Set<string> } {
   const neededStmts = new Set<ts.Statement>();
+  const neededDeclsByStmt = new Map<ts.VariableStatement, Set<ts.VariableDeclaration>>();
   const usedTopLevelNames = new Set<string>();
   const worklist = Array.from(collectReferencedIdentifiers(argNode));
   const visited = new Set<string>();
@@ -281,7 +373,24 @@ function buildEvaluationSlice(
     if (!binding) continue;
 
     usedTopLevelNames.add(name);
-    if (!neededStmts.has(binding.stmt)) {
+    if (
+      ts.isVariableStatement(binding.stmt) &&
+      ts.isVariableDeclaration(binding.declNode) &&
+      binding.stmt.declarationList.declarations.length > 1
+    ) {
+      let declSet = neededDeclsByStmt.get(binding.stmt);
+      if (!declSet) {
+        declSet = new Set<ts.VariableDeclaration>();
+        neededDeclsByStmt.set(binding.stmt, declSet);
+      }
+      if (!declSet.has(binding.declNode)) {
+        declSet.add(binding.declNode);
+        neededStmts.add(binding.stmt);
+        for (const dep of collectReferencedIdentifiers(binding.declNode)) {
+          if (!visited.has(dep)) worklist.push(dep);
+        }
+      }
+    } else if (!neededStmts.has(binding.stmt)) {
       neededStmts.add(binding.stmt);
       if (!ts.isImportDeclaration(binding.stmt)) {
         for (const dep of collectReferencedIdentifiers(binding.stmt)) {
@@ -295,6 +404,22 @@ function buildEvaluationSlice(
   const lines: string[] = [];
   for (const stmt of sf.statements) {
     if (!neededStmts.has(stmt)) continue;
+    if (ts.isVariableStatement(stmt)) {
+      const partialDecls = neededDeclsByStmt.get(stmt);
+      if (partialDecls && partialDecls.size < stmt.declarationList.declarations.length) {
+        const kw =
+          (stmt.declarationList.flags & ts.NodeFlags.Const) !== 0
+            ? "const"
+            : (stmt.declarationList.flags & ts.NodeFlags.Let) !== 0
+              ? "let"
+              : "var";
+        for (const decl of stmt.declarationList.declarations) {
+          if (!partialDecls.has(decl)) continue;
+          lines.push(`${kw} ${sourceText.slice(decl.getStart(sf), decl.getEnd())};`);
+        }
+        continue;
+      }
+    }
     let text = sourceText.slice(stmt.getStart(sf), stmt.getEnd());
     if (!ts.isImportDeclaration(stmt)) {
       text = text.replace(/^export\s+(?:default\s+)?/, "");
@@ -310,8 +435,6 @@ function buildEvaluationSlice(
 
 /**
  * Evaluates a TypeScript schema slice using esbuild + native dynamic import().
- * Keeps bare packages (like `zod`) external so Node/Bun resolves them cleanly from node_modules,
- * while bundling relative `.ts` files into the temp `.mjs` file.
  */
 async function evaluateSchemaSlice(
   sliceCode: string,
@@ -508,6 +631,14 @@ function applyTextEdits(source: string, edits: TextEdit[]): string {
   return out;
 }
 
+function pickLocalVarPrefix(sourceText: string): string {
+  let prefix = "__zodOpt_";
+  while (sourceText.includes(prefix)) {
+    prefix = `_${prefix}`;
+  }
+  return prefix;
+}
+
 export async function transformSource(
   sourceText: string,
   filePath: string,
@@ -536,11 +667,12 @@ export async function transformSource(
   if (calls.length === 0) return null;
 
   const bindings = indexTopLevelBindings(sf);
-  const virtualModules: CompiledVirtualModule[] = [];
+  const virtualModuleMap = new Map<string, CompiledVirtualModule>();
   const edits: TextEdit[] = [];
   const prependedImports: string[] = [];
   const excludedSpans: Array<{ start: number; end: number }> = [];
   const candidatePruneNames = new Set<string>();
+  const localPrefix = pickLocalVarPrefix(sourceText);
 
   const slices = calls.map((call) => {
     const slice = buildEvaluationSlice(sf, sourceText, call.argNode, bindings);
@@ -566,9 +698,11 @@ export async function transformSource(
       .digest("hex")
       .slice(0, 14);
     const virtualId = `${virtualPrefix}${call.target}-${hash}.js`;
-    const localVar = `__zodOpt_${i}`;
+    const localVar = `${localPrefix}${i}`;
 
-    virtualModules.push({ id: virtualId, code: compiled.code });
+    if (!virtualModuleMap.has(virtualId)) {
+      virtualModuleMap.set(virtualId, { id: virtualId, code: compiled.code });
+    }
     prependedImports.push(`import ${localVar} from ${JSON.stringify(virtualId)};`);
 
     const start = call.callNode.getStart(sf);
@@ -577,7 +711,7 @@ export async function transformSource(
     edits.push({ start, end, replacement: localVar });
   }
 
-  // Iteratively prune non-exported local schema declarations & imports that were ONLY
+  // Iteratively prune non-exported local schema declarations, helpers & imports that were ONLY
   // used by replaced compile() calls — plus unused non-exported sibling pure `z.*`
   // builder declarations in the same file — so bundlers tree-shake `zod` 100% cleanly.
   const zodBindings = collectZodImportBindings(sf);
@@ -598,18 +732,30 @@ export async function transformSource(
         if (stmt.declarationList.declarations.length !== 1) continue;
         const decl = stmt.declarationList.declarations[0];
         if (!decl) continue;
-        if (!ts.isIdentifier(decl.name)) continue;
-        const name = decl.name.text;
-        const canPrune =
-          candidatePruneNames.has(name) ||
-          (decl.initializer !== undefined && isPureZodSchemaExpr(decl.initializer, zodBindings));
-        if (canPrune && !remaining.has(name)) {
+        const names = new Set<string>();
+        collectBindingNames(decl.name, names);
+        const isPureZodDecl =
+          decl.initializer !== undefined && isPureZodSchemaExpr(decl.initializer, zodBindings);
+        if (
+          names.size > 0 &&
+          Array.from(names).every(
+            (n) => (candidatePruneNames.has(n) || isPureZodDecl) && !remaining.has(n),
+          )
+        ) {
+          prunedStmts.add(stmt);
+          changed = true;
+        }
+      } else if (ts.isFunctionDeclaration(stmt) && stmt.name) {
+        const hasExport =
+          ts.canHaveModifiers(stmt) &&
+          Boolean(ts.getModifiers(stmt)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword));
+        if (hasExport) continue;
+        const name = stmt.name.text;
+        if (candidatePruneNames.has(name) && !remaining.has(name)) {
           prunedStmts.add(stmt);
           changed = true;
         }
       } else if (ts.isImportDeclaration(stmt) && stmt.importClause && !stmt.importClause.isTypeOnly) {
-        // Check if EVERY runtime binding imported by this declaration is unused
-        // (and at least one was either a macro import or a schema dependency).
         const importedNames: string[] = [];
         const clause = stmt.importClause;
         if (clause.name) importedNames.push(clause.name.text);
@@ -639,6 +785,19 @@ export async function transformSource(
     edits.push({ start: stmt.getStart(sf), end: stmt.getEnd(), replacement: "" });
   }
 
-  const transformed = `${prependedImports.join("\n")}\n${applyTextEdits(sourceText, edits)}`;
-  return { code: transformed, virtualModules };
+  const edited = applyTextEdits(sourceText, edits);
+  const importsBlock = prependedImports.join("\n");
+  let transformed: string;
+  if (edited.startsWith("#!")) {
+    const nl = edited.indexOf("\n");
+    if (nl === -1) {
+      transformed = `${edited}\n${importsBlock}\n`;
+    } else {
+      transformed = `${edited.slice(0, nl + 1)}${importsBlock}\n${edited.slice(nl + 1)}`;
+    }
+  } else {
+    transformed = `${importsBlock}\n${edited}`;
+  }
+
+  return { code: transformed, virtualModules: Array.from(virtualModuleMap.values()) };
 }
