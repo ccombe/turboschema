@@ -20,6 +20,7 @@ export interface StandardObjectEmitHost {
   compactValidatorExpr(id: NodeId): string | null;
   addKeySet(keys: ReadonlyArray<string>): string;
   addStrictFields(entriesCode: string): string;
+  emitConstExpr(expr: ConstExprIR): string;
   useProp(): void;
   useRuntime(name: string): void;
   tryEmitInlineLeaf(
@@ -51,6 +52,7 @@ function canNonMutatingRefChange(nodes: ReadonlyArray<IRNode>, id: NodeId): bool
     case "void":
     case "never":
     case "function":
+    case "custom_check":
       return false;
     case "optional":
       return n.omitNull === true || canNonMutatingRefChange(nodes, n.inner);
@@ -288,7 +290,7 @@ export function emitStandardObjectBody(
         if (stmt) lines.push(`    ${stmt}`);
       }
       lines.push(`  } else {`);
-      const fbExpr = jsConstExpr(propNode.value);
+      const fbExpr = host.emitConstExpr(propNode.value);
       if (needsSubValTracking) lines.push(`    ${fVar} = ${fbExpr}; ${pVar} = true; _ch = true;`);
       if (needsOutputObj) {
         const stmt = assignProp("_o", prop.key, fbExpr);
@@ -488,8 +490,8 @@ export function emitStandardObjectBody(
         lines.push(`    if (_p) { _iv = ${readExpr}; _r = ${host.callFn(prop.schema)}(_iv); }`);
         lines.push(
           exactDef.postId !== null
-            ? `    else { _r = ${host.callFn(exactDef.postId)}(${jsConstExpr(exactDef.value)}); }`
-            : `    else { _r = ${jsConstExpr(exactDef.value)}; }`,
+            ? `    else { _r = ${host.callFn(exactDef.postId)}(${host.emitConstExpr(exactDef.value)}); }`
+            : `    else { _r = ${host.emitConstExpr(exactDef.value)}; }`,
         );
       } else {
         lines.push(`    const _iv = _p ? ${readExpr} : undefined;`);

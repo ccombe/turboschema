@@ -124,11 +124,30 @@ export interface DiscriminatorTableIR {
  * Emitted as a fresh JS expression on every invocation so mutable defaults (arrays/objects)
  * are never aliased across parses.
  */
+/**
+ * Represents a verified JS closure compiled AOT:
+ * - "inline": closed pure JS function expression or native builtin identifier (Tier 1)
+ * - "slot":   hoisted closure parameter _c{index} passed to a factory (Tier 2A)
+ */
+export type ClosureIR =
+  | { readonly kind: "inline"; readonly source: string }
+  | { readonly kind: "slot"; readonly index: number };
+
+/**
+ * Callback provided by @turboschema/transform to analyze live JS closures using TS AST
+ * without introducing a TypeScript dependency into @turboschema/ir or schema frontends.
+ */
+export type ClosureAnalyzer = (
+  fn: unknown,
+  opts?: { readonly maxArgs?: number },
+) => ClosureIR | null;
+
 export type ConstExprIR =
   | { readonly kind: "primitive"; readonly value: PrimitiveLiteral }
   | { readonly kind: "date"; readonly ms: number }
   | { readonly kind: "array"; readonly items: ReadonlyArray<ConstExprIR> }
-  | { readonly kind: "object"; readonly entries: ReadonlyArray<readonly [string, ConstExprIR]> };
+  | { readonly kind: "object"; readonly entries: ReadonlyArray<readonly [string, ConstExprIR]> }
+  | { readonly kind: "closure"; readonly closure: ClosureIR };
 
 export type CoerceModeIR = "zod" | "yup";
 
@@ -338,6 +357,16 @@ export type IRNode =
   | {
       readonly kind: "builtin_transform";
       readonly op: "number_from_string" | "date_from_string" | "date_from_number" | "parse_json";
+    }
+  | {
+      readonly kind: "custom_check";
+      readonly closure: ClosureIR;
+      readonly message?: string;
+      readonly forwardPath?: ReadonlyArray<string | number>;
+    }
+  | {
+      readonly kind: "custom_transform";
+      readonly closure: ClosureIR;
     };
 
 export type OptInKind = "optional" | "defaulted" | undefined;
@@ -634,10 +663,12 @@ export function computeOptionality(nodes: ReadonlyArray<IRNode>): {
           nextOut = rejectsUndef ? undefined : optout[n.inner];
           break;
         }
-        case "pipe":
+        case "pipe": {
+          const outNode = nodes[n.out];
           nextIn = optin[n.in];
-          nextOut = optout[n.out];
+          nextOut = outNode?.kind === "custom_check" ? optout[n.in] : optout[n.out];
           break;
+        }
         case "union": {
           if (n.shallow) {
             nextIn = undefined;
@@ -728,6 +759,7 @@ export function computeMutates(
       case "intersection":
       case "pipe":
       case "builtin_transform":
+      case "custom_transform":
         mutates[i] = true;
         break;
       default:

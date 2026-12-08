@@ -85,6 +85,8 @@ function canOmitInObject(
     case "unknown":
     case "not_nullable":
     case "function":
+    case "custom_check":
+    case "custom_transform":
       return true;
     case "builtin_transform":
       return n.op === "parse_json";
@@ -103,8 +105,10 @@ function canOmitInObject(
         (n.value.kind === "primitive" && n.value.value === undefined) ||
         canOmitInObject(nodes, n.inner, visited)
       );
-    case "pipe":
-      return canOmitInObject(nodes, n.out, visited);
+    case "pipe": {
+      const outNode = nodes[n.out];
+      return canOmitInObject(nodes, outNode?.kind === "custom_check" ? n.in : n.out, visited);
+    }
     case "object":
       return n.acceptsFunction === true;
     case "union":
@@ -126,6 +130,7 @@ function isConstCompatibleWithNode(
   targetId: NodeId,
   visited = new Set<NodeId>(),
 ): boolean {
+  if (expr.kind === "closure") return false;
   if (visited.has(targetId)) return false;
   visited.add(targetId);
   const n = nodes[targetId];
@@ -225,8 +230,15 @@ function isConstCompatibleWithNode(
     case "default":
     case "catch":
       return isConstCompatibleWithNode(nodes, expr, n.inner, visited);
-    case "pipe":
-      return isConstCompatibleWithNode(nodes, expr, n.out, visited);
+    case "pipe": {
+      const outNode = nodes[n.out];
+      return isConstCompatibleWithNode(
+        nodes,
+        expr,
+        outNode?.kind === "custom_check" ? n.in : n.out,
+        visited,
+      );
+    }
     case "union":
       return n.options.some((opt) => isConstCompatibleWithNode(nodes, expr, opt, new Set(visited)));
     default:
@@ -354,6 +366,8 @@ export function emitStringifierModule(ir: CompiledIR, options: EmitStringifyOpti
       case "literal":
       case "enum":
       case "function":
+      case "custom_check":
+      case "custom_transform":
         lines.push(`  return JSON.stringify(v);`);
         break;
       case "optional":
@@ -376,9 +390,12 @@ export function emitStringifierModule(ir: CompiledIR, options: EmitStringifyOpti
           lines.push(`  return JSON.stringify(v);`);
         }
         break;
-      case "pipe":
-        lines.push(`  return ${emitInlineExpr(ir.nodes, node.out, "v", markStr, markCalled)};`);
+      case "pipe": {
+        const outNode = ir.nodes[node.out];
+        const target = outNode?.kind === "custom_check" ? node.in : node.out;
+        lines.push(`  return ${emitInlineExpr(ir.nodes, target, "v", markStr, markCalled)};`);
         break;
+      }
       case "object": {
         if (
           node.mode.kind === "loose" ||

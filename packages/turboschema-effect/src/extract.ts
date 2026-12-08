@@ -243,6 +243,8 @@ function isDeepEqualConst(a: ConstExprIR, b: ConstExprIR): boolean {
           return be !== undefined && ak === be[0] && isDeepEqualConst(av, be[1]);
         })
       );
+    case "closure":
+      return false;
   }
 }
 

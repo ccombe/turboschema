@@ -18,6 +18,7 @@ import {
   tryBuildDiscriminator,
   type BigIntCheckIR,
   type BigIntFormatIR,
+  type ClosureAnalyzer,
   type CompiledIR,
   type ConstExprIR,
   type DateCheckIR,
@@ -57,6 +58,9 @@ interface RawCheckDef {
   normalize?: boolean;
   alg?: string;
   tx?: (v: unknown) => unknown;
+  fn?: unknown;
+  path?: ReadonlyArray<unknown>;
+  params?: Record<string, unknown>;
   [k: string]: unknown;
 }
 
@@ -97,6 +101,8 @@ interface RawSchemaDef {
   in?: unknown;
   out?: unknown;
   getter?: () => unknown;
+  fn?: unknown;
+  transform?: unknown;
   [k: string]: unknown;
 }
 
@@ -521,9 +527,33 @@ function extractSizeChecks(def: RawSchemaDef, path: string): SizeCheckIR[] {
   return checks;
 }
 
-export function extractIR(schema: unknown): CompiledIR {
+export interface ZodExtractOptions {
+  readonly analyzeClosure?: ClosureAnalyzer;
+}
+
+function extractForwardPath(rawPath: ReadonlyArray<unknown> | undefined): Array<string | number> | undefined {
+  if (!Array.isArray(rawPath) || rawPath.length === 0) return undefined;
+  const out: Array<string | number> = [];
+  for (const seg of rawPath) {
+    if (typeof seg === "string" || typeof seg === "number") {
+      out.push(seg);
+    } else {
+      return undefined;
+    }
+  }
+  return out;
+}
+
+export function extractIR(schema: unknown, options?: ZodExtractOptions): CompiledIR {
+  const analyzeClosure = options?.analyzeClosure;
   const nodes: Array<IRNode | undefined> = [];
   const seen = new Map<object, NodeId>();
+
+  function alloc(node: IRNode): NodeId {
+    const id = nodes.length;
+    nodes.push(node);
+    return id;
+  }
 
   function visit(raw: unknown, path: string): NodeId {
     if (typeof raw !== "object" || raw === null) {
@@ -589,6 +619,56 @@ export function extractIR(schema: unknown): CompiledIR {
     const id = nodes.length;
     nodes.push(undefined);
     seen.set(raw, id);
+
+    // Extract trailing .refine() custom checks on any schema type in exact order
+    const rawChecks = def.checks;
+    if (rawChecks && rawChecks.length > 0) {
+      const firstCustomIdx = rawChecks.findIndex((c) => c._zod?.def?.check === "custom");
+      if (firstCustomIdx !== -1) {
+        const trailing = rawChecks.slice(firstCustomIdx);
+        const compiledChecks: IRNode[] = [];
+        let allCustom = true;
+        for (const chk of trailing) {
+          const cd = chk._zod?.def;
+          if (cd?.check !== "custom" || typeof cd.fn !== "function") {
+            allCustom = false;
+            break;
+          }
+          const closure = analyzeClosure?.(cd.fn, { maxArgs: 1 }) ?? null;
+          if (!closure) {
+            throw new ZodOptCompileError(
+              path,
+              ".refine() closures capturing external state cannot be compiled AOT",
+            );
+          }
+          const msg =
+            cd.params && typeof cd.params.message === "string" ? cd.params.message : undefined;
+          const forwardPath = extractForwardPath(cd.path);
+          compiledChecks.push({
+            kind: "custom_check",
+            closure,
+            ...(msg !== undefined ? { message: msg } : {}),
+            ...(forwardPath !== undefined ? { forwardPath } : {}),
+          });
+        }
+        if (allCustom && compiledChecks.length > 0) {
+          const baseDef: RawSchemaDef = { ...def, checks: rawChecks.slice(0, firstCustomIdx) };
+          let accId = alloc(buildNode(baseDef, path));
+          for (let i = 0; i < compiledChecks.length; i++) {
+            const cNode = compiledChecks[i];
+            if (!cNode) continue;
+            const checkId = alloc(cNode);
+            const pipeNode: IRNode = { kind: "pipe", in: accId, out: checkId };
+            if (i === compiledChecks.length - 1) {
+              nodes[id] = pipeNode;
+              return id;
+            }
+            accId = alloc(pipeNode);
+          }
+        }
+      }
+    }
+
     nodes[id] = buildNode(def, path);
     return id;
   }
@@ -786,7 +866,10 @@ export function extractIR(schema: unknown): CompiledIR {
         if (typeof def.catchValue !== "function") {
           throw new ZodOptCompileError(path, "malformed .catch() schema");
         }
-        const val = extractStaticFnConst(def.catchValue, path, ".catch()");
+        const closure = analyzeClosure?.(def.catchValue, { maxArgs: 0 }) ?? null;
+        const val: ConstExprIR = closure
+          ? { kind: "closure", closure }
+          : extractStaticFnConst(def.catchValue, path, ".catch()");
         return { kind: "catch", inner: visit(def.innerType, path), value: val };
       }
 
@@ -809,10 +892,20 @@ export function extractIR(schema: unknown): CompiledIR {
         assertNoUnsupportedChecks(def, path);
         const outDef = getRawSchemaDef(def.out);
         if (outDef?.type === "transform") {
-          throw new ZodOptCompileError(
-            path,
-            ".transform() closures cannot be compiled AOT; apply domain transformations after parse()",
-          );
+          assertNoUnsupportedChecks(outDef, `${path}(out)`);
+          const closure = analyzeClosure?.(outDef.transform, { maxArgs: 1 }) ?? null;
+          if (!closure) {
+            throw new ZodOptCompileError(
+              path,
+              ".transform() closures capturing external state or ctx cannot be compiled AOT",
+            );
+          }
+          const txId = alloc({ kind: "custom_transform", closure });
+          return {
+            kind: "pipe",
+            in: visit(def.in, `${path}(in)`),
+            out: txId,
+          };
         }
         return {
           kind: "pipe",
@@ -821,14 +914,29 @@ export function extractIR(schema: unknown): CompiledIR {
         };
       }
 
-      case "transform":
-        throw new ZodOptCompileError(
-          path,
-          ".transform() closures cannot be compiled AOT; apply domain transformations after parse()",
-        );
+      case "transform": {
+        assertNoUnsupportedChecks(def, path);
+        const closure = analyzeClosure?.(def.transform, { maxArgs: 1 }) ?? null;
+        if (!closure) {
+          throw new ZodOptCompileError(
+            path,
+            ".transform() closures capturing external state or ctx cannot be compiled AOT",
+          );
+        }
+        return { kind: "custom_transform", closure };
+      }
 
-      case "custom":
-        throw new ZodOptCompileError(path, "z.custom() predicate closures cannot be compiled AOT");
+      case "custom": {
+        assertNoUnsupportedChecks(def, path);
+        const closure = analyzeClosure?.(def.fn, { maxArgs: 1 }) ?? null;
+        if (!closure) {
+          throw new ZodOptCompileError(
+            path,
+            "z.custom() predicate closures capturing external state cannot be compiled AOT",
+          );
+        }
+        return { kind: "custom_check", closure };
+      }
 
       default:
         throw new ZodOptCompileError(path, `unsupported Zod v4 schema type '${def.type}'`);
@@ -848,9 +956,16 @@ export function isZodSchema(value: unknown): boolean {
 
 export function compileSchemaToCode(
   schema: unknown,
-  options: { readonly target: CompileTarget; readonly runtimeSpecifier?: string },
+  options: {
+    readonly target: CompileTarget;
+    readonly runtimeSpecifier?: string;
+    readonly analyzeClosure?: ClosureAnalyzer;
+  },
 ): CompiledModuleOutput {
-  const ir = extractZodIR(schema);
+  const ir = extractZodIR(
+    schema,
+    options.analyzeClosure ? { analyzeClosure: options.analyzeClosure } : undefined,
+  );
   return compileIRToCode(ir, {
     target: options.target,
     runtimeSpecifier: options.runtimeSpecifier ?? "@turboschema/zod/runtime",

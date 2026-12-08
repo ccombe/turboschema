@@ -376,7 +376,7 @@ describe("Spock regression tests — transform pruning, overlapping edits & shad
       'import { z } from "zod";',
       "const Inner = z.string();",
       "const Outer = z.string().min(2);",
-      "const Bad = z.string().refine((s) => s.startsWith('ok'));",
+      "const Bad = z.string().superRefine((s, ctx) => { if (!s.startsWith('ok')) ctx.addIssue({ code: 'custom', message: 'bad' }); });",
       "export const nested = (x: unknown) => Outer.parse(Inner.parse(x));",
       "export const fallback = (x: unknown) => Bad.parse(x);",
     ].join("\n");

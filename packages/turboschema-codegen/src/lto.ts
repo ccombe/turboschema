@@ -271,6 +271,9 @@ function isLtoWorthyNode(ir: CompiledIR, id: NodeId, inline: InlineLevel): boole
     case "nullable":
     case "nonoptional":
       return false;
+    case "custom_check":
+    case "custom_transform":
+      return node.closure.kind === "inline";
     default:
       // All compound containers & wrappers (object, array, tuple, record, union,
       // intersection, pipe, set, map, default, prefault, catch, readonly, exclude,

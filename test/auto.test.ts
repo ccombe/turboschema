@@ -260,7 +260,7 @@ export const isPayload = (x: unknown) => v.is(Payload, x);
 import * as z from "zod";
 
 const Fast = z.strictObject({ n: z.int32() });
-const Custom = z.string().refine((s) => s.startsWith("ok_"));
+const Custom = z.string().superRefine((s, ctx) => { if (!s.startsWith("ok_")) ctx.addIssue({ code: "custom", message: "bad" }); });
 
 export const runFast = (x: unknown) => Fast.parse(x);
 export const runCustom = (x: unknown) => Custom.parse(x);

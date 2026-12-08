@@ -35,7 +35,10 @@ import {
 } from "@turboschema/codegen";
 
 export type { CodegenOptimizeOptions, InlineLevel, OptimizePreset };
-import { TurboSchemaCompileError, type CompiledIR } from "@turboschema/ir";
+import { TurboSchemaCompileError, type ClosureAnalyzer, type CompiledIR } from "@turboschema/ir";
+import { analyzeClosure } from "./closure-analyzer.ts";
+
+export { analyzeClosure };
 import {
   applyTextEdits,
   collectBindingNames,
@@ -52,6 +55,7 @@ import {
 export interface ExtractOptions {
   readonly side?: "decode" | "type";
   readonly onExcessProperty?: "ignore" | "error" | "preserve";
+  readonly analyzeClosure?: ClosureAnalyzer;
 }
 
 export interface SchemaFrontend {
@@ -1954,7 +1958,7 @@ export async function transformSource(
           `no schema frontend matched package '${call.packageName}'`,
         );
       }
-      const ir = frontend.extract(schema);
+      const ir = frontend.extract(schema, { analyzeClosure });
       const runtimeSpecifier = options.runtimeSpecifier ?? frontend.defaultRuntimeSpecifier;
       const compiled = compileIRToCode(ir, {
         target: call.target,
@@ -2037,7 +2041,7 @@ export async function transformSource(
               })()
           : call.style === "arktype" && call.method === "is" && frontend.extractAllows
             ? frontend.extractAllows(evalRes.value)
-            : frontend.extract(evalRes.value, call.extractOptions);
+            : frontend.extract(evalRes.value, { ...call.extractOptions, analyzeClosure });
         const runtimeSpecifier = options.runtimeSpecifier ?? "@turboschema/runtime";
         const compiled = compileIRToCode(ir, {
           target: "parser",

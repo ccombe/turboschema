@@ -1,4 +1,5 @@
 import type {
+  ClosureIR,
   CompiledIR,
   ConstExprIR,
   IRNode,
@@ -55,25 +56,36 @@ export function jsPrimitive(val: PrimitiveLiteral): string {
   return String(val);
 }
 
-export function jsConstExpr(expr: ConstExprIR): string {
+export function jsConstExpr(
+  expr: ConstExprIR,
+  refClosure?: (c: ClosureIR) => string,
+): string {
   switch (expr.kind) {
     case "primitive":
       return jsPrimitive(expr.value);
     case "date":
       return `new Date(${expr.ms})`;
     case "array":
-      return `[${expr.items.map(jsConstExpr).join(", ")}]`;
+      return `[${expr.items.map((item) => jsConstExpr(item, refClosure)).join(", ")}]`;
     case "object": {
       if (expr.entries.length === 0) return "{}";
       const hasProto = expr.entries.some(([k]) => k === "__proto__");
       if (!hasProto) {
-        const props = expr.entries.map(([k, v]) => `${jsString(k)}: ${jsConstExpr(v)}`).join(", ");
+        const props = expr.entries
+          .map(([k, v]) => `${jsString(k)}: ${jsConstExpr(v, refClosure)}`)
+          .join(", ");
         return `{ ${props} }`;
       }
       const stmts = expr.entries
-        .map(([k, v]) => jsPropAssign("_d", k, jsConstExpr(v)))
+        .map(([k, v]) => jsPropAssign("_d", k, jsConstExpr(v, refClosure)))
         .join(" ");
       return `(() => { const _d = {}; ${stmts} return _d; })()`;
+    }
+    case "closure": {
+      if (refClosure) return `${refClosure(expr.closure)}()`;
+      return expr.closure.kind === "inline"
+        ? `(${expr.closure.source})()`
+        : `_c${expr.closure.index}()`;
     }
   }
 }
@@ -150,6 +162,8 @@ export function mayAcceptUndefined(
     case "unknown":
     case "prefault":
     case "catch":
+    case "custom_check":
+    case "custom_transform":
       return true;
     case "string":
     case "number":

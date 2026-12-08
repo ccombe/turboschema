@@ -9,7 +9,9 @@
  */
 
 import type {
+  ClosureIR,
   CompiledIR,
+  ConstExprIR,
   IRNode,
   NodeId,
   PrimitiveLiteral,
@@ -82,6 +84,7 @@ class ParseEmitter {
   private readonly runtimeImports = new Set<string>();
   private readonly ltoImports = new Map<string, string>();
   private readonly regexes = new Map<string, string>();
+  private readonly closures = new Map<string, string>();
   private readonly valueSets = new Map<string, string>();
   private readonly keySets = new Map<string, string>();
   private readonly strictFieldTables = new Map<string, string>();
@@ -183,6 +186,19 @@ class ParseEmitter {
     const name = `_re${this.regexes.size}`;
     this.regexes.set(literal, name);
     return name;
+  }
+
+  private refClosure(closure: ClosureIR): string {
+    if (closure.kind === "slot") return `_c${closure.index}`;
+    const existing = this.closures.get(closure.source);
+    if (existing) return existing;
+    const name = `_fn${this.closures.size}`;
+    this.closures.set(closure.source, name);
+    return name;
+  }
+
+  private emitConstExpr(expr: ConstExprIR): string {
+    return jsConstExpr(expr, (c) => this.refClosure(c));
   }
 
   private addValueSet(values: ReadonlyArray<PrimitiveLiteral>): string {
@@ -631,6 +647,7 @@ class ParseEmitter {
         compactValidatorExpr: (id) => this.compactValidatorExpr(id),
         addKeySet: (keys) => this.addKeySet(keys),
         addStrictFields: (entriesCode) => this.addStrictFields(entriesCode),
+        emitConstExpr: (expr) => this.emitConstExpr(expr),
         useProp: () => this.useProp(),
         useRuntime: (name) => {
           this.runtimeImports.add(name);
@@ -1428,25 +1445,26 @@ class ParseEmitter {
       case "default":
         {
           const defInner = nonStrict ? this.callNonStrictFn(node.inner) : this.callFn(node.inner);
+          const defVal = this.emitConstExpr(node.value);
           if (node.exact) {
             if (node.nullAsDefault) {
-              lines.push(`  if (v === null) return ${jsConstExpr(node.value)};`);
+              lines.push(`  if (v === null) return ${defVal};`);
               lines.push(`  const _r = ${defInner}(v);`);
               lines.push(`  if (_r === _ERR) return _ERR;`);
-              lines.push(`  return _r === null ? ${jsConstExpr(node.value)} : _r;`);
+              lines.push(`  return _r === null ? ${defVal} : _r;`);
             } else {
               lines.push(`  return ${defInner}(v);`);
             }
           } else if (node.nullAsDefault) {
-            lines.push(`  if (v === undefined || v === null) return ${jsConstExpr(node.value)};`);
+            lines.push(`  if (v === undefined || v === null) return ${defVal};`);
             lines.push(`  const _r = ${defInner}(v);`);
             lines.push(`  if (_r === _ERR) return _ERR;`);
-            lines.push(`  return _r === undefined || _r === null ? ${jsConstExpr(node.value)} : _r;`);
+            lines.push(`  return _r === undefined || _r === null ? ${defVal} : _r;`);
           } else {
-            lines.push(`  if (v === undefined) return ${jsConstExpr(node.value)};`);
+            lines.push(`  if (v === undefined) return ${defVal};`);
             lines.push(`  const _r = ${defInner}(v);`);
             lines.push(`  if (_r === _ERR) return _ERR;`);
-            lines.push(`  return _r === undefined ? ${jsConstExpr(node.value)} : _r;`);
+            lines.push(`  return _r === undefined ? ${defVal} : _r;`);
           }
         }
         break;
@@ -1458,15 +1476,37 @@ class ParseEmitter {
             : node.trigger === "null"
               ? "v === null"
               : "v === undefined";
-        lines.push(`  if (${cond}) v = ${jsConstExpr(node.value)};`);
+        lines.push(`  if (${cond}) v = ${this.emitConstExpr(node.value)};`);
         lines.push(`  return ${nonStrict ? this.callNonStrictFn(node.inner) : this.callFn(node.inner)}(v);`);
         break;
       }
 
       case "catch":
         lines.push(`  const _r = ${this.callFn(node.inner)}(v);`);
-        lines.push(`  return _r === _ERR ? ${jsConstExpr(node.value)} : _r;`);
+        lines.push(`  return _r === _ERR ? ${this.emitConstExpr(node.value)} : _r;`);
         break;
+
+      case "custom_check": {
+        const fnRef = this.refClosure(node.closure);
+        const msgLit = jsString(node.message ?? "custom check failed");
+        if (node.forwardPath && node.forwardPath.length > 0) {
+          const seg = node.forwardPath
+            .map((p) => (typeof p === "number" ? `[${p}]` : `.${p}`))
+            .join("");
+          this.runtimeImports.add("_fp");
+          lines.push(`  if (!${fnRef}(v)) return _fp(${msgLit}, ${jsString(seg)});`);
+        } else {
+          lines.push(`  if (!${fnRef}(v)) return _fail(${msgLit});`);
+        }
+        lines.push(`  return v;`);
+        break;
+      }
+
+      case "custom_transform": {
+        const fnRef = this.refClosure(node.closure);
+        lines.push(`  return ${fnRef}(v);`);
+        break;
+      }
 
       case "exclude": {
         lines.push(`  const _r = ${this.callFn(node.inner)}(v);`);
@@ -1655,6 +1695,10 @@ class ParseEmitter {
     }
     for (const [literal, name] of this.regexes) {
       header.push(`const ${name} = ${literal};`);
+    }
+    for (const [source, name] of this.closures) {
+      const expr = /^[A-Za-z_$][A-Za-z0-9_$.]*$/.test(source) ? source : `(${source})`;
+      header.push(`const ${name} = ${expr};`);
     }
     for (const [key, name] of this.valueSets) {
       header.push(`const ${name} = new Set([${key}]);`);

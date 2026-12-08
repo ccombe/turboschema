@@ -18,7 +18,9 @@ import {
   toRegexSpec,
   tryBuildDiscriminator,
   type BigIntCheckIR,
+  type ClosureAnalyzer,
   type CompiledIR,
+  type ConstExprIR,
   type DateCheckIR,
   type IRNode,
   type LengthCheckIR,
@@ -55,6 +57,8 @@ interface RawValibotItem {
   readonly getter?: (dataset?: unknown) => unknown;
   readonly requirement?: unknown;
   readonly operation?: unknown;
+  readonly check?: unknown;
+  readonly message?: unknown;
   readonly [k: string]: unknown;
 }
 
@@ -450,7 +454,43 @@ function collectPipeActions(raw: RawValibotItem): RawValibotItem[] {
   return [...inner, ...raw.pipe.slice(1)];
 }
 
-export function extractValibotIR(schema: unknown): CompiledIR {
+export interface ValibotExtractOptions {
+  readonly analyzeClosure?: ClosureAnalyzer;
+}
+
+function isCustomPipeAction(action: RawValibotItem): boolean {
+  if (action.kind === "validation" && action.type === "check") return true;
+  if (
+    action.kind === "transformation" &&
+    action.type === "transform" &&
+    !isIdentityTransform(action.operation)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function extractValibotConstOrClosure(
+  value: unknown,
+  label: string,
+  path: string,
+  analyzeClosure: ClosureAnalyzer | undefined,
+): { readonly expr: ConstExprIR; readonly isClosure: boolean } {
+  if (typeof value === "function") {
+    const closure = analyzeClosure?.(value, { maxArgs: 0 }) ?? null;
+    if (!closure) {
+      fail(path, `dynamic ${label} functions capturing external state cannot be compiled AOT`);
+    }
+    return { expr: { kind: "closure", closure }, isClosure: true };
+  }
+  return { expr: serializeConstValue(value, `${path}(${label})`), isClosure: false };
+}
+
+export function extractValibotIR(
+  schema: unknown,
+  options?: ValibotExtractOptions,
+): CompiledIR {
+  const analyzeClosure = options?.analyzeClosure;
   const nodes: Array<IRNode | undefined> = [];
   const seen = new Map<object, NodeId>();
 
@@ -474,18 +514,26 @@ export function extractValibotIR(schema: unknown): CompiledIR {
     // Handle v.pipe(v.fallback(...), ...afterActions) cleanly without reordering fallback vs pipe actions
     if (raw.pipe && raw.pipe.length > 1 && raw.pipe[0] && Object.hasOwn(raw.pipe[0], "fallback")) {
       const afterActions = raw.pipe.slice(1);
-      assertOnlyPassthroughPipeActions(afterActions, "fallback", path);
       const innerId = visit(raw.pipe[0], path);
+      if (afterActions.some(isCustomPipeAction)) {
+        const pipedNode = applyCustomPipeTail(innerId, afterActions, path);
+        const id = alloc(pipedNode);
+        seen.set(raw, id);
+        return id;
+      }
+      assertOnlyPassthroughPipeActions(afterActions, "fallback", path);
       seen.set(raw, innerId);
       return innerId;
     }
 
     // Handle v.fallback(schema, value) wrapper — Valibot sets own property `.fallback` on the cloned schema
     if (Object.hasOwn(raw, "fallback")) {
-      if (typeof raw.fallback === "function") {
-        fail(path, "dynamic v.fallback(() => ...) functions cannot be compiled AOT");
-      }
-      const fallbackVal = serializeConstValue(raw.fallback, `${path}(fallback)`);
+      const { expr: fallbackVal } = extractValibotConstOrClosure(
+        raw.fallback,
+        "v.fallback(() => ...)",
+        path,
+        analyzeClosure,
+      );
       const { fallback: _ignoredFallback, ...rest } = raw;
       const innerRaw: RawValibotItem = rest;
       const innerId = visit(innerRaw, path);
@@ -544,11 +592,102 @@ export function extractValibotIR(schema: unknown): CompiledIR {
     return buildNodeWithPipe(raw, pipeActions, path);
   }
 
+  function applyCustomPipeTail(
+    initialId: NodeId,
+    tail: ReadonlyArray<RawValibotItem>,
+    path: string,
+  ): IRNode {
+    let accId = initialId;
+    let lastPipe: IRNode | null = null;
+    for (let i = 0; i < tail.length; i++) {
+      const action = tail[i];
+      if (!action) continue;
+      if (action.kind === "metadata") continue;
+      if (
+        action.kind === "transformation" &&
+        (action.type === "brand" || action.type === "flavor" || action.type === "readonly")
+      ) {
+        continue;
+      }
+      if (action.kind === "validation" && action.type === "check") {
+        if (action.message !== undefined && typeof action.message !== "string") {
+          fail(path, "v.check() with function message cannot be compiled AOT");
+        }
+        const closure = analyzeClosure?.(action.requirement, { maxArgs: 1 }) ?? null;
+        if (!closure) {
+          fail(path, "v.check() closures capturing external state cannot be compiled AOT");
+        }
+        const checkNode: IRNode =
+          typeof action.message === "string"
+            ? { kind: "custom_check", closure, message: action.message }
+            : { kind: "custom_check", closure };
+        const checkId = alloc(checkNode);
+        const pipeNode: IRNode = { kind: "pipe", in: accId, out: checkId };
+        if (i === tail.length - 1) return pipeNode;
+        accId = alloc(pipeNode);
+        lastPipe = pipeNode;
+        continue;
+      }
+      if (action.kind === "transformation" && action.type === "transform") {
+        if (isIdentityTransform(action.operation)) continue;
+        const closure = analyzeClosure?.(action.operation, { maxArgs: 1 }) ?? null;
+        if (!closure) {
+          fail(path, "v.transform() closures capturing external state cannot be compiled AOT");
+        }
+        const txId = alloc({ kind: "custom_transform", closure });
+        const pipeNode: IRNode = { kind: "pipe", in: accId, out: txId };
+        if (i === tail.length - 1) return pipeNode;
+        accId = alloc(pipeNode);
+        lastPipe = pipeNode;
+        continue;
+      }
+      if (action.kind === "transformation" && action.type === "parse_json") {
+        if (
+          typeof action.config === "object" &&
+          action.config !== null &&
+          Reflect.get(action.config, "reviver") !== undefined
+        ) {
+          fail(path, "v.parseJson({ reviver }) cannot be compiled AOT");
+        }
+        const pjId = alloc({ kind: "builtin_transform", op: "parse_json" });
+        const pipeNode: IRNode = { kind: "pipe", in: accId, out: pjId };
+        if (i === tail.length - 1) return pipeNode;
+        accId = alloc(pipeNode);
+        lastPipe = pipeNode;
+        continue;
+      }
+      if (action.kind === "schema") {
+        const nextActions = [...collectPipeActions(action), ...tail.slice(i + 1)];
+        const nextNode = buildNodeWithPipe(action, nextActions, `${path}|pipe`);
+        const nextId = alloc(nextNode);
+        return { kind: "pipe", in: accId, out: nextId };
+      }
+      fail(path, `unsupported Valibot pipe action '${action.type}' after custom check/transform`);
+    }
+    if (lastPipe) return lastPipe;
+    const finalNode = nodes[accId];
+    if (!finalNode) fail(path, "internal error in Valibot custom pipe");
+    return finalNode;
+  }
+
   function buildNodeWithPipe(
     raw: RawValibotItem,
     actions: ReadonlyArray<RawValibotItem>,
     path: string,
   ): IRNode {
+    const firstCustomIdx = actions.findIndex(isCustomPipeAction);
+    if (firstCustomIdx !== -1) {
+      const parseJsonIdx =
+        raw.type === "string"
+          ? actions.findIndex((a) => a.kind === "transformation" && a.type === "parse_json")
+          : -1;
+      if (parseJsonIdx === -1 || firstCustomIdx < parseJsonIdx) {
+        const baseNode = buildNodeWithPipe(raw, actions.slice(0, firstCustomIdx), path);
+        const baseId = alloc(baseNode);
+        return applyCustomPipeTail(baseId, actions.slice(firstCustomIdx), path);
+      }
+    }
+
     switch (raw.type) {
       case "string": {
         const parseJsonIdx = actions.findIndex(
@@ -761,11 +900,14 @@ export function extractValibotIR(schema: unknown): CompiledIR {
         assertOnlyPassthroughPipeActions(actions, "optional", path);
         const inner = visit(raw.wrapped, path);
         if ("default" in raw && raw.default !== undefined) {
-          if (typeof raw.default === "function") {
-            fail(path, "dynamic v.optional(schema, () => ...) defaults cannot be compiled AOT");
-          }
-          const value = serializeConstValue(raw.default, `${path}(default)`);
-          return { kind: "prefault", inner, value };
+          const { expr: value, isClosure } = extractValibotConstOrClosure(
+            raw.default,
+            "v.optional(schema, () => ...)",
+            path,
+            analyzeClosure,
+          );
+          const targetInner = isClosure ? alloc({ kind: "optional", inner, shallow: true }) : inner;
+          return { kind: "prefault", inner: targetInner, value };
         }
         return { kind: "optional", inner, shallow: true };
       }
@@ -783,14 +925,17 @@ export function extractValibotIR(schema: unknown): CompiledIR {
         assertOnlyPassthroughPipeActions(actions, "nullable", path);
         const inner = visit(raw.wrapped, path);
         if ("default" in raw && raw.default !== undefined) {
-          if (typeof raw.default === "function") {
-            fail(path, "dynamic v.nullable(schema, () => ...) defaults cannot be compiled AOT");
-          }
           if (raw.default === null) {
             return { kind: "nullable", inner, shallow: true };
           }
-          const value = serializeConstValue(raw.default, `${path}(default)`);
-          return { kind: "prefault", inner, value, trigger: "null", requiredKey: true };
+          const { expr: value, isClosure } = extractValibotConstOrClosure(
+            raw.default,
+            "v.nullable(schema, () => ...)",
+            path,
+            analyzeClosure,
+          );
+          const targetInner = isClosure ? alloc({ kind: "nullable", inner, shallow: true }) : inner;
+          return { kind: "prefault", inner: targetInner, value, trigger: "null", requiredKey: true };
         }
         return { kind: "nullable", inner, shallow: true };
       }
@@ -799,9 +944,6 @@ export function extractValibotIR(schema: unknown): CompiledIR {
         assertOnlyPassthroughPipeActions(actions, "nullish", path);
         const inner = visit(raw.wrapped, path);
         if ("default" in raw && raw.default !== undefined) {
-          if (typeof raw.default === "function") {
-            fail(path, "dynamic v.nullish(schema, () => ...) defaults cannot be compiled AOT");
-          }
           if (raw.default === null) {
             const nullableId = alloc({ kind: "nullable", inner, shallow: true });
             return {
@@ -810,8 +952,20 @@ export function extractValibotIR(schema: unknown): CompiledIR {
               value: { kind: "primitive", value: null },
             };
           }
-          const value = serializeConstValue(raw.default, `${path}(default)`);
-          return { kind: "prefault", inner, value, trigger: "nullish" };
+          const { expr: value, isClosure } = extractValibotConstOrClosure(
+            raw.default,
+            "v.nullish(schema, () => ...)",
+            path,
+            analyzeClosure,
+          );
+          const targetInner = isClosure
+            ? alloc({
+                kind: "optional",
+                inner: alloc({ kind: "nullable", inner, shallow: true }),
+                shallow: true,
+              })
+            : inner;
+          return { kind: "prefault", inner: targetInner, value, trigger: "nullish" };
         }
         const nullableId = alloc({ kind: "nullable", inner, shallow: true });
         return { kind: "optional", inner: nullableId, shallow: true };
@@ -821,11 +975,21 @@ export function extractValibotIR(schema: unknown): CompiledIR {
         assertOnlyPassthroughPipeActions(actions, "undefinedable", path);
         const inner = visit(raw.wrapped, path);
         if ("default" in raw && raw.default !== undefined) {
-          if (typeof raw.default === "function") {
-            fail(path, "dynamic v.undefinedable(schema, () => ...) defaults cannot be compiled AOT");
-          }
-          const value = serializeConstValue(raw.default, `${path}(default)`);
-          return { kind: "prefault", inner, value, requiredKey: true };
+          const { expr: value, isClosure } = extractValibotConstOrClosure(
+            raw.default,
+            "v.undefinedable(schema, () => ...)",
+            path,
+            analyzeClosure,
+          );
+          const targetInner = isClosure
+            ? alloc({
+                kind: "union",
+                options: [alloc({ kind: "undefined" }), inner],
+                discriminator: null,
+                shallow: true,
+              })
+            : inner;
+          return { kind: "prefault", inner: targetInner, value, requiredKey: true };
         }
         const undefId = alloc({ kind: "undefined" });
         return { kind: "union", options: [undefId, inner], discriminator: null, shallow: true };
@@ -870,8 +1034,19 @@ export function extractValibotIR(schema: unknown): CompiledIR {
         return single;
       }
 
-      case "custom":
-        fail(path, "v.custom() predicate closures cannot be compiled AOT");
+      case "custom": {
+        assertOnlyPassthroughPipeActions(actions, "custom", path);
+        if (raw.message !== undefined && typeof raw.message !== "string") {
+          fail(path, "v.custom() with function message cannot be compiled AOT");
+        }
+        const closure = analyzeClosure?.(raw.check, { maxArgs: 1 }) ?? null;
+        if (!closure) {
+          fail(path, "v.custom() predicate closures capturing external state cannot be compiled AOT");
+        }
+        return typeof raw.message === "string"
+          ? { kind: "custom_check", closure, message: raw.message }
+          : { kind: "custom_check", closure };
+      }
 
       default:
         fail(path, `unsupported Valibot schema type '${raw.type}'`);
@@ -884,9 +1059,16 @@ export function extractValibotIR(schema: unknown): CompiledIR {
 
 export function compileValibotToCode(
   schema: unknown,
-  options: { readonly target: CompileTarget; readonly runtimeSpecifier?: string },
+  options: {
+    readonly target: CompileTarget;
+    readonly runtimeSpecifier?: string;
+    readonly analyzeClosure?: ClosureAnalyzer;
+  },
 ): CompiledModuleOutput {
-  const ir = extractValibotIR(schema);
+  const ir = extractValibotIR(
+    schema,
+    options.analyzeClosure ? { analyzeClosure: options.analyzeClosure } : undefined,
+  );
   return compileIRToCode(ir, {
     target: options.target,
     runtimeSpecifier: options.runtimeSpecifier ?? "@turboschema/valibot/runtime",
