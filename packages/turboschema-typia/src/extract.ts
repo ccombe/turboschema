@@ -1210,7 +1210,7 @@ export function compileTypeToCode(
   options: CompileTypeToCodeOptions,
 ): CompiledModuleOutput {
   const ir = extractTypeIR(checker, type, options.node, {
-    objectMode: options.objectMode,
+    ...(options.objectMode !== undefined ? { objectMode: options.objectMode } : {}),
   });
   return compileIRToCode(ir, {
     target: options.target,

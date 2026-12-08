@@ -6,6 +6,7 @@
     "packages/*"
   ],
   "scripts": {
+    "build": "bun scripts/build-dist.ts",
     "test": "bun test test/",
     "fuzz": "bun test/fuzz/cli.ts",
     "check": "tsc --noEmit",

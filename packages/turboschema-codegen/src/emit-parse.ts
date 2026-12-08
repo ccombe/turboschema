@@ -603,6 +603,11 @@ class ParseEmitter {
         lines.push(`  return _fail("expected never");`);
         break;
 
+      case "function":
+        lines.push(`  if (typeof v !== "function") return _fail("expected function");`);
+        lines.push(`  return v;`);
+        break;
+
       case "literal": {
         if (node.values.length === 0) {
           lines.push(`  return _fail("empty literal");`);
@@ -1294,10 +1299,17 @@ class ParseEmitter {
         }
         break;
 
-      case "prefault":
-        lines.push(`  if (v === undefined) v = ${jsConstExpr(node.value)};`);
+      case "prefault": {
+        const cond =
+          node.trigger === "nullish"
+            ? "v === undefined || v === null"
+            : node.trigger === "null"
+              ? "v === null"
+              : "v === undefined";
+        lines.push(`  if (${cond}) v = ${jsConstExpr(node.value)};`);
         lines.push(`  return ${nonStrict ? this.callNonStrictFn(node.inner) : this.callFn(node.inner)}(v);`);
         break;
+      }
 
       case "catch":
         lines.push(`  const _r = ${this.callFn(node.inner)}(v);`);

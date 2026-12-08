@@ -47,7 +47,7 @@ export function compileIRToCode(
     code: emitParserModule(ir, {
       runtimeSpecifier,
       kind: options.target,
-      resultStyle: options.resultStyle,
+      ...(options.resultStyle !== undefined ? { resultStyle: options.resultStyle } : {}),
     }),
   };
 }

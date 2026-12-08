@@ -84,6 +84,7 @@ function canOmitInObject(
     case "any":
     case "unknown":
     case "not_nullable":
+    case "function":
       return true;
     case "builtin_transform":
       return n.op === "parse_json";
@@ -352,6 +353,7 @@ export function emitStringifierModule(ir: CompiledIR, options: EmitStringifyOpti
         break;
       case "literal":
       case "enum":
+      case "function":
         lines.push(`  return JSON.stringify(v);`);
         break;
       case "optional":

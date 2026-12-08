@@ -61,10 +61,11 @@ export interface SchemaFrontend {
 }
 
 export type UnsupportedBehavior = "fallback" | "warn" | "error";
+export type BuiltinFrontendId = "zod" | "valibot" | "arktype" | "effect" | "yup" | "typia";
 
 export interface TurboSchemaTransformOptions {
-  /** Schema frontends to activate (default: auto-loads zod-opt and/or valibot-opt on demand). */
-  readonly frontends?: ReadonlyArray<SchemaFrontend>;
+  /** Schema frontends to activate by name (e.g. ["valibot"]) or adapter object (default: auto-loads on demand). */
+  readonly frontends?: ReadonlyArray<SchemaFrontend | BuiltinFrontendId>;
   /**
    * Automatically optimize native Zod (`schema.parse(x)`, `schema.safeParse(x)`) and
    * Valibot (`v.parse(schema, x)`, `v.safeParse(schema, x)`, `v.is(schema, x)`) calls
@@ -127,7 +128,7 @@ const BUILTIN_FRONTEND_LOADERS: ReadonlyArray<{
   {
     id: "arktype",
     packageNames: ["@turboschema/arktype", "turboschema/arktype"],
-    autoTriggers: ["arktype", ".assert(", ".allows(", "./", "../"],
+    autoTriggers: ["arktype", ".assert(", ".allows("],
     async load() {
       try {
         const mod = await import("@turboschema/arktype/extractor");
@@ -165,26 +166,86 @@ const BUILTIN_FRONTEND_LOADERS: ReadonlyArray<{
   },
 ];
 
+const installedPkgCache = new Map<string, boolean>();
+
+function isPackageInstalled(pkgName: string, fromDir: string): boolean {
+  const key = `${fromDir}\0${pkgName}`;
+  const cached = installedPkgCache.get(key);
+  if (cached !== undefined) return cached;
+
+  let cur = resolve(fromDir);
+  while (true) {
+    if (existsSync(join(cur, "node_modules", pkgName, "package.json"))) {
+      installedPkgCache.set(key, true);
+      return true;
+    }
+    const parent = dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  const cwdFound = existsSync(join(process.cwd(), "node_modules", pkgName, "package.json"));
+  installedPkgCache.set(key, cwdFound);
+  return cwdFound;
+}
+
 async function resolveActiveFrontends(
   sourceText: string,
+  filePath: string,
   options: TurboSchemaTransformOptions,
-): Promise<SchemaFrontend[]> {
+): Promise<{ frontends: SchemaFrontend[]; allowTypia: boolean }> {
   if (options.frontends && options.frontends.length > 0) {
-    return [...options.frontends];
+    const resolved: SchemaFrontend[] = [];
+    const loaderIds: Array<"zod" | "valibot" | "arktype" | "effect" | "yup"> = [];
+    let allowTypia = false;
+    for (const item of options.frontends) {
+      if (typeof item === "string") {
+        if (item === "typia") {
+          allowTypia = true;
+        } else {
+          loaderIds.push(item);
+        }
+      } else {
+        resolved.push(item);
+      }
+    }
+    if (loaderIds.length > 0) {
+      const loaders = BUILTIN_FRONTEND_LOADERS.filter((e) => loaderIds.includes(e.id));
+      const loaded = await Promise.all(loaders.map((e) => e.load()));
+      for (const f of loaded) {
+        if (f !== null) resolved.push(f);
+      }
+    }
+    return { frontends: resolved, allowTypia };
   }
+
   const auto = options.auto ?? true;
+  const fileDir = dirname(resolve(filePath));
   const matchedLoaders = BUILTIN_FRONTEND_LOADERS.filter((entry) => {
     if (entry.packageNames.some((pkg) => sourceText.includes(pkg) || options.packageName === pkg)) {
       return true;
     }
-    if (auto && entry.autoTriggers.some((tok) => sourceText.includes(tok))) {
+    if (!auto) return false;
+    if (entry.autoTriggers.some((tok) => sourceText.includes(tok))) {
+      return true;
+    }
+    // Cross-file ArkType schemas can be invoked directly as `Schema(x)` without
+    // importing `arktype` in the caller file; only enable that heuristic when
+    // `arktype` is actually installed in the project's node_modules.
+    if (
+      entry.id === "arktype" &&
+      (sourceText.includes("./") || sourceText.includes("../")) &&
+      isPackageInstalled("arktype", fileDir)
+    ) {
       return true;
     }
     return false;
   });
-  if (matchedLoaders.length === 0) return [];
+  if (matchedLoaders.length === 0) return { frontends: [], allowTypia: true };
   const loaded = await Promise.all(matchedLoaders.map((entry) => entry.load()));
-  return loaded.filter((f): f is SchemaFrontend => f !== null);
+  return {
+    frontends: loaded.filter((f): f is SchemaFrontend => f !== null),
+    allowTypia: true,
+  };
 }
 
 export interface CompiledVirtualModule {
@@ -507,6 +568,45 @@ let evalSeq = 0;
 /**
  * Evaluates a TypeScript schema slice using esbuild + native dynamic import().
  */
+const CLOUDFLARE_STUB_CONTENTS = [
+  "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }",
+  "export class WorkerEntrypoint { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }",
+  "export class WorkflowEntrypoint { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }",
+  "export class RpcTarget {}",
+  "export class RpcStub {}",
+  "export class WorkflowStep {}",
+  "export const env = {};",
+  "export function waitUntil() {}",
+  "export function withEnv(_e, fn) { return fn(); }",
+  "export function withExports(_e, fn) { return fn(); }",
+  "export default {};",
+].join("\n");
+
+function onResolveCloudflareStub(args: { path: string }): { path: string; namespace: string } {
+  return { path: args.path, namespace: "turboschema-cf-stub" };
+}
+
+function onLoadCloudflareStub(): { contents: string; loader: "js" } {
+  return { contents: CLOUDFLARE_STUB_CONTENTS, loader: "js" };
+}
+
+const CLOUDFLARE_STUB_PLUGIN = {
+  name: "turboschema-cloudflare-stub",
+  setup(build: {
+    onResolve: (
+      opts: { filter: RegExp },
+      cb: (args: { path: string }) => { path: string; namespace: string },
+    ) => void;
+    onLoad: (
+      opts: { filter: RegExp; namespace: string },
+      cb: () => { contents: string; loader: "js" },
+    ) => void;
+  }) {
+    build.onResolve({ filter: /^cloudflare:/ }, onResolveCloudflareStub);
+    build.onLoad({ filter: /.*/, namespace: "turboschema-cf-stub" }, onLoadCloudflareStub);
+  },
+};
+
 async function evaluateSchemaSlice(
   sliceCode: string,
   sourceFilePath: string,
@@ -539,6 +639,7 @@ async function evaluateSchemaSlice(
       platform: "node",
       target: "es2022",
       nodePaths: [join(process.cwd(), "node_modules")],
+      plugins: [CLOUDFLARE_STUB_PLUGIN],
       write: false,
       ...(alias ? { alias } : {}),
     });
@@ -620,7 +721,7 @@ function parseStaticEffectParseOptions(
     if (val !== "ignore" && val !== "error" && val !== "preserve") return null;
     onExcessProperty = val;
   }
-  return { onExcessProperty };
+  return onExcessProperty !== undefined ? { onExcessProperty } : {};
 }
 const NON_SCHEMA_GLOBALS = new Set<string>([
   "JSON",
@@ -1210,7 +1311,9 @@ function findAutoCalls(
                 style: "effect",
                 extractOptions: {
                   side: method === "parse" ? "decode" : "type",
-                  onExcessProperty: parsedOpts.onExcessProperty,
+                  ...(parsedOpts.onExcessProperty !== undefined
+                    ? { onExcessProperty: parsedOpts.onExcessProperty }
+                    : {}),
                 },
               });
               return;
@@ -1696,8 +1799,8 @@ export async function transformSource(
   const autoEnabled = options.auto ?? true;
   const onUnsupported: UnsupportedBehavior = options.onUnsupported ?? "fallback";
 
-  const frontends = await resolveActiveFrontends(sourceText, options);
-  const maybeTypia = hasTypiaTrigger(sourceText, autoEnabled);
+  const { frontends, allowTypia } = await resolveActiveFrontends(sourceText, filePath, options);
+  const maybeTypia = allowTypia && hasTypiaTrigger(sourceText, autoEnabled);
   if (frontends.length === 0 && !maybeTypia) return null;
 
   const packageNames = new Set<string>();

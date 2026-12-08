@@ -551,6 +551,42 @@ export function extractValibotIR(schema: unknown): CompiledIR {
   ): IRNode {
     switch (raw.type) {
       case "string": {
+        const parseJsonIdx = actions.findIndex(
+          (a) => a.kind === "transformation" && a.type === "parse_json",
+        );
+        if (parseJsonIdx !== -1) {
+          const pjAction = actions[parseJsonIdx];
+          if (
+            pjAction &&
+            typeof pjAction.config === "object" &&
+            pjAction.config !== null &&
+            Reflect.get(pjAction.config, "reviver") !== undefined
+          ) {
+            fail(path, "v.parseJson({ reviver }) cannot be compiled AOT");
+          }
+          const beforeChecks = extractPipeStringChecks(actions.slice(0, parseJsonIdx), path);
+          const strId = alloc({
+            kind: "string",
+            coerce: false,
+            checks: beforeChecks,
+            lengthUnit: "utf16",
+          });
+          const pjId = alloc({ kind: "builtin_transform", op: "parse_json" });
+          const parsedId = alloc({ kind: "pipe", in: strId, out: pjId });
+          const after = actions.slice(parseJsonIdx + 1);
+          if (after.length === 0) {
+            return { kind: "pipe", in: strId, out: pjId };
+          }
+          const firstAfter = after[0];
+          if (firstAfter && firstAfter.kind === "schema") {
+            const nextActions = [...collectPipeActions(firstAfter), ...after.slice(1)];
+            const nextNode = buildNodeWithPipe(firstAfter, nextActions, `${path}|parseJson`);
+            const nextId = alloc(nextNode);
+            return { kind: "pipe", in: parsedId, out: nextId };
+          }
+          assertOnlyPassthroughPipeActions(after, "parse_json", path);
+          return { kind: "pipe", in: strId, out: pjId };
+        }
         const checks = extractPipeStringChecks(actions, path);
         return { kind: "string", coerce: false, checks, lengthUnit: "utf16" };
       }
@@ -608,6 +644,11 @@ export function extractValibotIR(schema: unknown): CompiledIR {
       case "never": {
         assertOnlyPassthroughPipeActions(actions, "never", path);
         return { kind: "never" };
+      }
+
+      case "function": {
+        assertOnlyPassthroughPipeActions(actions, "function", path);
+        return { kind: "function" };
       }
 
       case "literal": {
@@ -674,6 +715,13 @@ export function extractValibotIR(schema: unknown): CompiledIR {
         return { kind: "tuple", items, rest, stripExtra: true };
       }
 
+      case "strict_tuple": {
+        assertOnlyPassthroughPipeActions(actions, "strict_tuple", path);
+        const items = (raw.items ?? []).map((item, i) => visit(item, `${path}[${i}]`));
+        const neverId = alloc({ kind: "never" });
+        return { kind: "tuple", items, rest: neverId, stripExtra: true };
+      }
+
       case "record": {
         assertOnlyPassthroughPipeActions(actions, "record", path);
         const keyId = visit(raw.key, `${path}.<key>`);
@@ -733,18 +781,39 @@ export function extractValibotIR(schema: unknown): CompiledIR {
 
       case "nullable": {
         assertOnlyPassthroughPipeActions(actions, "nullable", path);
+        const inner = visit(raw.wrapped, path);
         if ("default" in raw && raw.default !== undefined) {
-          fail(path, "v.nullable() with default value is not supported AOT");
+          if (typeof raw.default === "function") {
+            fail(path, "dynamic v.nullable(schema, () => ...) defaults cannot be compiled AOT");
+          }
+          if (raw.default === null) {
+            return { kind: "nullable", inner, shallow: true };
+          }
+          const value = serializeConstValue(raw.default, `${path}(default)`);
+          return { kind: "prefault", inner, value, trigger: "null", requiredKey: true };
         }
-        return { kind: "nullable", inner: visit(raw.wrapped, path), shallow: true };
+        return { kind: "nullable", inner, shallow: true };
       }
 
       case "nullish": {
         assertOnlyPassthroughPipeActions(actions, "nullish", path);
+        const inner = visit(raw.wrapped, path);
         if ("default" in raw && raw.default !== undefined) {
-          fail(path, "v.nullish() with default value is not supported AOT");
+          if (typeof raw.default === "function") {
+            fail(path, "dynamic v.nullish(schema, () => ...) defaults cannot be compiled AOT");
+          }
+          if (raw.default === null) {
+            const nullableId = alloc({ kind: "nullable", inner, shallow: true });
+            return {
+              kind: "default",
+              inner: nullableId,
+              value: { kind: "primitive", value: null },
+            };
+          }
+          const value = serializeConstValue(raw.default, `${path}(default)`);
+          return { kind: "prefault", inner, value, trigger: "nullish" };
         }
-        const nullableId = alloc({ kind: "nullable", inner: visit(raw.wrapped, path), shallow: true });
+        const nullableId = alloc({ kind: "nullable", inner, shallow: true });
         return { kind: "optional", inner: nullableId, shallow: true };
       }
 

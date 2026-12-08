@@ -170,6 +170,7 @@ export type IRNode =
   | { readonly kind: "any" }
   | { readonly kind: "unknown" }
   | { readonly kind: "never" }
+  | { readonly kind: "function" }
   | { readonly kind: "literal"; readonly values: ReadonlyArray<PrimitiveLiteral> }
   | { readonly kind: "enum"; readonly values: ReadonlyArray<string | number> }
   | {
@@ -304,8 +305,10 @@ export type IRNode =
       readonly kind: "prefault";
       readonly inner: NodeId;
       readonly value: ConstExprIR;
-      /** When true, missing object keys are rejected; default only applies to explicit undefined (Valibot v.undefinedable()). */
+      /** When true, missing object keys are rejected; default only applies to explicit undefined/null (Valibot v.undefinedable()/v.nullable()). */
       readonly requiredKey?: boolean;
+      /** Which nullish values trigger the default before running inner (default: "undefined"). */
+      readonly trigger?: "undefined" | "null" | "nullish";
     }
   | {
       readonly kind: "catch";
@@ -597,7 +600,7 @@ export function computeOptionality(nodes: ReadonlyArray<IRNode>): {
           nextOut = undefined;
           break;
         case "prefault":
-          nextIn = n.requiredKey ? undefined : "defaulted";
+          nextIn = n.requiredKey || n.trigger === "null" ? undefined : "defaulted";
           nextOut = undefined;
           break;
         case "catch":

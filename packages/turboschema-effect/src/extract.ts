@@ -1594,8 +1594,10 @@ export function compileEffectToCode(
   },
 ): CompiledModuleOutput {
   const ir = extractEffectIR(schema, {
-    side: options.side,
-    onExcessProperty: options.onExcessProperty,
+    ...(options.side !== undefined ? { side: options.side } : {}),
+    ...(options.onExcessProperty !== undefined
+      ? { onExcessProperty: options.onExcessProperty }
+      : {}),
   });
   return compileIRToCode(ir, {
     target: options.target,

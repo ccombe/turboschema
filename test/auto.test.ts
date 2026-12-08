@@ -355,4 +355,74 @@ export const stringifyZod = compileStringify(ZodEvent);
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  test("stubs cloudflare:* imports during schema slicing and accepts frontends string shorthand", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "ts-cf-stub-"));
+    try {
+      const sibling = join(dir, "durable.ts");
+      const entry = join(dir, "worker.ts");
+      await writeFile(
+        sibling,
+        `
+import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
+import * as v from "valibot";
+
+export class MyDO extends DurableObject {
+  hello() { return "world"; }
+}
+export class MyEntry extends WorkerEntrypoint {}
+
+export const StepMsg = v.strictObject({
+  step: v.string(),
+  attempt: v.nullish(v.number(), 0),
+});
+`,
+        "utf8",
+      );
+      await writeFile(
+        entry,
+        `
+import * as v from "valibot";
+import { StepMsg } from "./durable.ts";
+
+export function check(raw: unknown) {
+  return v.safeParse(StepMsg, raw);
+}
+`,
+        "utf8",
+      );
+
+      const esb = await esbuild.build({
+        entryPoints: [entry],
+        bundle: true,
+        format: "esm",
+        platform: "neutral",
+        mainFields: ["module", "main"],
+        external: ["cloudflare:workers"],
+        write: false,
+        alias: {
+          "turboschema/runtime": RUNTIME_ENTRY,
+          "@turboschema/runtime": RUNTIME_ENTRY,
+        },
+        plugins: [umbrellaEsbuild({ frontends: ["valibot"], onUnsupported: "error" })],
+      });
+      const code = esb.outputFiles[0]?.text ?? "";
+      expect(code).not.toContain("ValiError");
+      expect(code).not.toMatch(/node_modules\/valibot/);
+
+      const mod = await loadModule(code, dir, "worker.mjs");
+      if (typeof mod.check !== "function") throw new Error("missing check");
+      expect(mod.check({ step: "init" })).toEqual({
+        success: true,
+        output: { step: "init", attempt: 0 },
+      });
+      expect(mod.check({ step: "init", attempt: null })).toEqual({
+        success: true,
+        output: { step: "init", attempt: 0 },
+      });
+      expect(mod.check({ step: "init", extra: 1 }).success).toBe(false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

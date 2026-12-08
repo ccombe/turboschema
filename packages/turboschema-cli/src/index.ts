@@ -1,4 +1,3 @@
-#!/usr/bin/env bun
 /**
  * CLI for turboschema — zero-Vite production compiler for plain Wrangler [build] pipelines.
  *
@@ -81,7 +80,10 @@ function parseArgs(argv: ReadonlyArray<string>): BuildCliOptions | null {
   };
 }
 
-export async function runCli(argv: ReadonlyArray<string>): Promise<void> {
+export async function runCli(
+  argv: ReadonlyArray<string>,
+  defaults?: { readonly runtimeSpecifier?: string },
+): Promise<void> {
   const parsed = parseArgs(argv);
   if (!parsed) {
     process.stderr.write(
@@ -90,10 +92,10 @@ export async function runCli(argv: ReadonlyArray<string>): Promise<void> {
     process.exitCode = 1;
     return;
   }
-  const { bytes, outfile } = await runBuild(parsed);
+  const { bytes, outfile } = await runBuild({
+    ...parsed,
+    ...(defaults?.runtimeSpecifier ? { runtimeSpecifier: defaults.runtimeSpecifier } : {}),
+  });
   process.stdout.write(`[turboschema] built ${outfile} (${bytes} bytes)\n`);
 }
 
-if (import.meta.main) {
-  await runCli(process.argv.slice(2));
-}

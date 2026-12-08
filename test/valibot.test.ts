@@ -435,4 +435,99 @@ export class ChatDO extends DurableObject {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  test("v.nullish & v.nullable defaults, v.strictTuple, v.function, and v.parseJson", async () => {
+    // 1. v.nullish(schema, defaultValue) — applies default on null, undefined, and missing keys, piping through inner
+    const NullishObj = v.object({
+      tag: v.nullish(v.pipe(v.string(), v.trim()), "  fallback  "),
+      note: v.nullish(v.string(), null),
+    });
+    const { parser: nullishMod } = await buildCompiledValibotParser(NullishObj);
+    for (const input of [
+      {},
+      { tag: undefined, note: undefined },
+      { tag: null, note: null },
+      { tag: "  ok  ", note: "hi" },
+      { tag: 42 },
+    ]) {
+      const ref = v.safeParse(NullishObj, input);
+      const got = nullishMod.safeParse(input);
+      expect(got.ok).toBe(ref.success);
+      if (ref.success && got.ok) {
+        expect(got.value).toEqual(ref.output);
+      }
+    }
+
+    // 2. v.nullable(schema, defaultValue) — required key, defaults only on null
+    const NullableObj = v.object({
+      label: v.nullable(v.pipe(v.string(), v.trim()), "  anon  "),
+    });
+    const { parser: nullableMod } = await buildCompiledValibotParser(NullableObj);
+    for (const input of [{}, { label: undefined }, { label: null }, { label: "  yo " }, { label: 7 }]) {
+      const ref = v.safeParse(NullableObj, input);
+      const got = nullableMod.safeParse(input);
+      expect(got.ok).toBe(ref.success);
+      if (ref.success && got.ok) {
+        expect(got.value).toEqual(ref.output);
+      }
+    }
+
+    // 3. v.strictTuple(...) — exact max length, rejects extra elements, allows trailing optional slots
+    const StrictTup = v.strictTuple([v.string(), v.optional(v.number())]);
+    const { parser: strictTupMod } = await buildCompiledValibotParser(StrictTup);
+    for (const input of [["a"], ["a", 1], ["a", undefined], ["a", 1, 2], [], [1, 2], "nope"]) {
+      const ref = v.safeParse(StrictTup, input);
+      const got = strictTupMod.safeParse(input);
+      expect(got.ok).toBe(ref.success);
+      if (ref.success && got.ok) {
+        expect(got.value).toEqual(ref.output);
+      }
+    }
+
+    // 4. v.function() — accepts functions, rejects non-functions
+    const FnSchema = v.object({ cb: v.function() });
+    const { parser: fnMod } = await buildCompiledValibotParser(FnSchema);
+    const sampleFn = () => 123;
+    expect(fnMod.safeParse({ cb: sampleFn })).toEqual({ ok: true, value: { cb: sampleFn } });
+    expect(fnMod.safeParse({ cb: "not-a-fn" }).ok).toBe(false);
+    expect(fnMod.safeParse({ cb: null }).ok).toBe(false);
+
+    // 5. v.parseJson() — standalone and piped into downstream schema (+ nested pipe)
+    const JsonPipe = v.pipe(
+      v.string(),
+      v.minLength(2),
+      v.parseJson(),
+      v.pipe(v.strictObject({ id: v.number(), ok: v.boolean() }), v.readonly()),
+    );
+    const { parser: jsonPipeMod } = await buildCompiledValibotParser(JsonPipe);
+    for (const input of [
+      '{"id":1,"ok":true}',
+      '{"id":1,"ok":true,"extra":1}',
+      '{"id":"bad","ok":true}',
+      "{not-json",
+      "{",
+      123,
+    ]) {
+      const ref = v.safeParse(JsonPipe, input);
+      const got = jsonPipeMod.safeParse(input);
+      expect(got.ok).toBe(ref.success);
+      if (ref.success && got.ok) {
+        expect(got.value).toEqual(ref.output);
+      }
+    }
+
+    // Dynamic defaults & parseJson reviver still fail cleanly AOT
+    expect(() =>
+      compileValibotToCode(v.nullish(v.string(), () => "x"), {
+        target: "parser",
+        runtimeSpecifier: RUNTIME_URL,
+      }),
+    ).toThrow(TurboSchemaCompileError);
+    expect(() =>
+      compileValibotToCode(v.pipe(v.string(), v.parseJson({ reviver: (_k, val) => val })), {
+        target: "parser",
+        runtimeSpecifier: RUNTIME_URL,
+      }),
+    ).toThrow(TurboSchemaCompileError);
+  });
 });
