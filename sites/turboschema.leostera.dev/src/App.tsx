@@ -79,7 +79,18 @@ export default function App() {
           <div className="turbo-mark">
             <TurboMark />
           </div>
-          <h1 id="title">turboschema</h1>
+          <h1 id="title" className="title-zap">
+            <span className="title-text">turboschema</span>
+            <svg className="title-spark spark-1" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M8 0c.8 4.4 2.2 5.8 6.6 6.6-4.4.8-5.8 2.2-6.6 6.6-.8-4.4-2.2-5.8-6.6-6.6C5.8 5.8 7.2 4.4 8 0Z" fill="#f5c946" stroke="#7a5310" strokeWidth="1" strokeLinejoin="round" />
+            </svg>
+            <svg className="title-spark spark-2" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M8 0c.8 4.4 2.2 5.8 6.6 6.6-4.4.8-5.8 2.2-6.6 6.6-.8-4.4-2.2-5.8-6.6-6.6C5.8 5.8 7.2 4.4 8 0Z" fill="#ffe68a" stroke="#7a5310" strokeWidth="1" strokeLinejoin="round" />
+            </svg>
+            <svg className="title-spark spark-3" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M8 0c.8 4.4 2.2 5.8 6.6 6.6-4.4.8-5.8 2.2-6.6 6.6-.8-4.4-2.2-5.8-6.6-6.6C5.8 5.8 7.2 4.4 8 0Z" fill="#f5c946" stroke="#7a5310" strokeWidth="1" strokeLinejoin="round" />
+            </svg>
+          </h1>
           <p className="tagline">Drop-in optimising compiler for your existing schemas &amp; parsers</p>
           <p className="description">
             With turboschema you can optimise your existing schemas at bundle-time, shipping up to

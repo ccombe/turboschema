@@ -72,6 +72,89 @@ h1 {
   line-height: 1.1;
   margin: 0 0 6px;
 }
+.title-zap {
+  position: relative;
+  display: inline-block;
+}
+.title-text {
+  display: inline-block;
+  padding: 0 4px;
+  color: #2f2617;
+  background-image: linear-gradient(
+    108deg,
+    #2f2617 0%,
+    #2f2617 40%,
+    #d49b1a 47%,
+    #fff4bf 50%,
+    #d49b1a 53%,
+    #2f2617 60%,
+    #2f2617 100%
+  );
+  background-size: 260% 100%;
+  background-position: 110% 0;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: title-zap-sweep 5.6s ease-in-out 0.12s infinite;
+}
+.title-spark {
+  position: absolute;
+  pointer-events: none;
+  opacity: 0;
+  transform: scale(0.2) rotate(-25deg);
+}
+.spark-1 {
+  width: 14px;
+  height: 14px;
+  top: 2px;
+  left: -6px;
+  animation: spark-pop 5.6s ease-out 0.16s infinite;
+}
+.spark-2 {
+  width: 11px;
+  height: 11px;
+  top: -4px;
+  left: 52%;
+  animation: spark-pop 5.6s ease-out 0.34s infinite;
+}
+.spark-3 {
+  width: 15px;
+  height: 15px;
+  bottom: 4px;
+  right: -8px;
+  animation: spark-pop 5.6s ease-out 0.48s infinite;
+}
+@keyframes title-zap-sweep {
+  0% {
+    background-position: 110% 0;
+  }
+  12% {
+    background-position: -30% 0;
+  }
+  12.1%,
+  100% {
+    background-position: 110% 0;
+  }
+}
+@keyframes spark-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.2) rotate(-35deg);
+  }
+  4% {
+    opacity: 1;
+    transform: scale(1.18) rotate(8deg);
+  }
+  9% {
+    opacity: 0.9;
+    transform: scale(0.92) rotate(18deg);
+  }
+  14%,
+  100% {
+    opacity: 0;
+    transform: scale(0.15) rotate(35deg);
+  }
+}
 .tagline {
   font-family: "SFMono-Regular", Consolas, monospace;
   font-size: 15px;
@@ -350,6 +433,15 @@ footer a:hover {
   .onboard,
   .metric-switch button {
     transition: none;
+  }
+  .title-text {
+    animation: none;
+    background: none;
+    -webkit-text-fill-color: currentColor;
+  }
+  .title-spark {
+    animation: none;
+    display: none;
   }
 }
 @media (max-width: 620px) {
