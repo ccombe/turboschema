@@ -399,14 +399,15 @@ export function emitStringifierModule(ir: CompiledIR, options: EmitStringifyOpti
           ? node.properties
           : node.properties.filter((p) => p.key !== "__proto__");
         const activeProps = orderObjectPropsForJson(rawActiveProps);
+        const isYupObj = node.yupObject !== undefined;
         if (activeProps.length === 0) {
           lines.push(`  return "{}";`);
           break;
         }
         const isSafeReq = (p: (typeof activeProps)[number]): boolean =>
-          !node.preserveObjectIdentity && !canOmitInObject(ir.nodes, p.schema) && !PROTO_KEYS.has(p.key);
+          !isYupObj && !node.preserveObjectIdentity && !canOmitInObject(ir.nodes, p.schema) && !PROTO_KEYS.has(p.key);
         const allRequiredSafe =
-          !node.preserveObjectIdentity && activeProps.every(isSafeReq);
+          !isYupObj && !node.preserveObjectIdentity && activeProps.every(isSafeReq);
         if (allRequiredSafe) {
           const exprs: string[] = [];
           for (let i = 0; i < activeProps.length; i++) {
@@ -464,11 +465,11 @@ export function emitStringifierModule(ir: CompiledIR, options: EmitStringifyOpti
             const setSep = hasLeading ? "" : ' _sep = ",";';
             const maybeOmit = canOmitInObject(ir.nodes, p.schema);
             const isProto = PROTO_KEYS.has(p.key);
-            if (maybeOmit || isProto || node.preserveObjectIdentity) {
+            if (isYupObj || maybeOmit || isProto || node.preserveObjectIdentity) {
               const innerNode = ir.nodes[p.schema];
               const targetId = innerNode?.kind === "optional" ? innerNode.inner : p.schema;
               const valExpr = emitInlineExpr(ir.nodes, targetId, "_fv", markStr, markCalled);
-              const read = node.preserveObjectIdentity
+              const read = isYupObj || node.preserveObjectIdentity
                 ? `Object.prototype.propertyIsEnumerable.call(v, ${keyLit}) ? ${access} : undefined`
                 : isProto
                   ? `Object.hasOwn(v, ${keyLit}) ? ${access} : undefined`
@@ -494,8 +495,10 @@ export function emitStringifierModule(ir: CompiledIR, options: EmitStringifyOpti
         break;
       }
       case "array": {
-        const firstExpr = emitArrayElementExpr(ir.nodes, node.element, "v[0]", markStr, markCalled);
-        const elExpr = emitArrayElementExpr(ir.nodes, node.element, "v[_i]", markStr, markCalled);
+        const wrapSparse = (vExpr: string, expr: string): string =>
+          node.preserveSparseHoles !== undefined ? `(${vExpr} === undefined ? "null" : ${expr})` : expr;
+        const firstExpr = wrapSparse("v[0]", emitArrayElementExpr(ir.nodes, node.element, "v[0]", markStr, markCalled));
+        const elExpr = wrapSparse("v[_i]", emitArrayElementExpr(ir.nodes, node.element, "v[_i]", markStr, markCalled));
         lines.push(`  const _len = v.length;`);
         lines.push(`  if (_len === 0) return "[]";`);
         lines.push(`  let _s = "[" + ${firstExpr};`);
@@ -511,9 +514,10 @@ export function emitStringifierModule(ir: CompiledIR, options: EmitStringifyOpti
         const canShorten =
           !node.exactLength && node.items.some((itemId) => ir.optin[itemId] !== undefined);
         if (node.rest === null && !canShorten) {
-          const parts = node.items.map((itemId, i) =>
-            emitArrayElementExpr(ir.nodes, itemId, `v[${i}]`, markStr, markCalled),
-          );
+          const parts = node.items.map((itemId, i) => {
+            const raw = emitArrayElementExpr(ir.nodes, itemId, `v[${i}]`, markStr, markCalled);
+            return node.exactLength ? `(v[${i}] === undefined ? "null" : ${raw})` : raw;
+          });
           lines.push(`  return "[" + ${parts.join(` + "," + `)} + "]";`);
         } else {
           lines.push(`  return JSON.stringify(v);`);

@@ -200,6 +200,14 @@ export type IRNode =
       readonly preserveRef?: boolean;
       /** When true, preserves input object identity/prototype/kind (Array, Date, Function, null-proto, inherited/non-enum props) on unchanged outputs, validates declared/undeclared `"__proto__"`, and clones lazily via `_arkClone` on mutation/delete (ArkType semantics). */
       readonly preserveObjectIdentity?: boolean;
+      /** Exact Yup v1 ObjectSchema mode: strict (no cast, returns v, skips fields on fn), validate (cast+validate, skips fields on unchanged fn), or cast. */
+      readonly yupObject?: "strict" | "validate" | "cast";
+      /** Declared non-strict keys whose `_cast(undefined)` produces a non-undefined value (for Yup function-input cast tracking). */
+      readonly yupFnDefaultKeys?: ReadonlyArray<string>;
+      /** Declared keys whose own `.strict()` is honored inside `ObjectSchema._cast` (skipped during cast). */
+      readonly yupStrictFieldKeys?: ReadonlyArray<string>;
+      /** Declared Object.prototype keys whose strict validation rejects `Object.prototype[k]` when cast yields `undefined`. */
+      readonly yupProtoRejectKeys?: ReadonlyArray<string>;
     }
   | {
       readonly kind: "array";
@@ -209,6 +217,8 @@ export type IRNode =
       readonly preserveRef?: boolean;
       /** When true, sparse array holes are preserved rather than materialized to own undefined slots (ArkType semantics). */
       readonly preserveHoles?: boolean;
+      /** When set (Yup), preserves sparse array holes instead of densifying them ("skip" skips holes; "reject" rejects any hole). */
+      readonly preserveSparseHoles?: "skip" | "reject";
     }
   | {
       readonly kind: "tuple";

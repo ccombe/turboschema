@@ -16,6 +16,7 @@ import * as esbuild from "esbuild";
 import fc from "fast-check";
 import ts from "typescript";
 import * as v from "valibot";
+import * as yup from "yup";
 import { z } from "zod";
 import { compileEffectToCode } from "@turboschema/effect/extractor";
 import { TurboSchemaCompileError } from "@turboschema/ir";
@@ -37,6 +38,12 @@ import {
 import { runFuzzCampaign, verifySchemaCase } from "./lib.ts";
 import { runTypiaFuzzCampaign, verifyBundledTypiaCases, verifyTypiaTypeCase } from "./typia.ts";
 import { runValibotFuzzCampaign, verifyValibotSchemaCase } from "./valibot.ts";
+import {
+  runYupBundledAutoFuzzCampaign,
+  runYupFuzzCampaign,
+  verifyYupSchemaCase,
+  type AnyYupSchema,
+} from "./yup.ts";
 import { buildCompiledParser, buildCompiledStringifier } from "../helpers.ts";
 
 z.config({ jitless: true });
@@ -231,6 +238,34 @@ describe("zod-opt randomized differential fuzzer", () => {
 
   test("esbuild-bundled zero-code-change ArkType v3 auto-mode matches live ArkType v3 with 0 arktype bytes and 0 eval/Function", async () => {
     const failures = await runArkTypeAutoBundleFuzzCampaign();
+    expect(failures).toEqual([]);
+  }, 60_000);
+
+  test("random Yup v1 schemas (depth 2) match live Yup v1 across parser, cast, json, and stringify", async () => {
+    const failures = await runYupFuzzCampaign({
+      schemaCount: 60,
+      inputsPerSchema: 40,
+      seed: 20260406,
+      maxDepth: 2,
+    });
+    expect(failures).toEqual([]);
+  }, 60_000);
+
+  test("deep nested random Yup v1 schemas (depth 3) match live Yup v1", async () => {
+    const failures = await runYupFuzzCampaign({
+      schemaCount: 30,
+      inputsPerSchema: 30,
+      seed: 20260407,
+      maxDepth: 3,
+    });
+    expect(failures).toEqual([]);
+  }, 60_000);
+
+  test("Yup v1 zero-code-change esbuild auto-mode bundle matches live Yup with 0 yup bytes and 0 eval/Function", async () => {
+    const failures = await runYupBundledAutoFuzzCampaign({
+      seed: 20260408,
+      caseCount: 10,
+    });
     expect(failures).toEqual([]);
   }, 60_000);
 
@@ -1134,6 +1169,204 @@ describe("zod-opt regression tests for fuzz-discovered bugs", () => {
         inputs,
       );
       expect(failure).toBeNull();
+    }
+  });
+
+  test("Yup v1 regressions: mixed default/oneOf, object functions, sparse arrays/tuples, own-key loose, proto keys, nested tuple strictness, non-enum stringify", async () => {
+    const sparse = new Array<unknown>(4);
+    sparse[0] = "a";
+    sparse[2] = "c";
+
+    const sparseObj = new Array<unknown>(4);
+    sparseObj[0] = null;
+    sparseObj[2] = null;
+
+    const sparsePair = new Array<unknown>(2);
+    sparsePair[0] = "a";
+
+    const nonEnumObj: Record<string, unknown> = { valueOf: "user@example.com", extra: null };
+    Object.defineProperty(nonEnumObj, "c", {
+      value: "a",
+      enumerable: false,
+      configurable: true,
+      writable: true,
+    });
+
+    const nonEnumDef: Record<string, unknown> = {};
+    Object.defineProperty(nonEnumDef, "default", {
+      value: {},
+      enumerable: false,
+      configurable: true,
+      writable: true,
+    });
+
+    const inheritedObj: Record<string, unknown> = Object.create({
+      a: "inherited",
+      b: 42,
+      extra: true,
+    });
+
+    const fn = () => 1;
+    const fnWithExtra = Object.assign(() => 1, { extra: 42 });
+
+    const StrictTree: yup.Lazy<unknown> = yup.lazy(() =>
+      yup
+        .object({
+          name: yup.string().trim().min(1).required(),
+          children: yup.array(StrictTree).required(),
+        })
+        .noUnknown()
+        .strict()
+        .required(),
+    );
+
+    const NonStrictTree: yup.Lazy<unknown> = yup.lazy(() =>
+      yup
+        .object({
+          name: yup.string().trim().min(1).required(),
+          children: yup.array(NonStrictTree).required(),
+        })
+        .noUnknown()
+        .required(),
+    );
+
+    const cases: Array<[string, AnyYupSchema, unknown[]]> = [
+      [
+        "mixed().nonNullable().default(null) rejects undefined in validate & cast",
+        yup.mixed().notOneOf(["banned", 0, null, undefined]).nullable().nonNullable().default(null),
+        [undefined, null, "ok", "banned", 0, 1],
+      ],
+      [
+        "mixed().oneOf(['a', null, undefined]).nonNullable() rejects null & required rejects undefined",
+        yup.mixed().nullable().oneOf(["a", null, undefined]).nonNullable().required(),
+        ["a", "b", null, undefined],
+      ],
+      [
+        "object strict/non-strict on Function inputs (with valid/invalid defaults & strict lazy fields)",
+        yup
+          .object({
+            a: yup.string().required(),
+            badDef: yup.number().integer().negative().oneOf([-1]).required().default(1.5),
+          })
+          .stripUnknown()
+          .required()
+          .default({}),
+        [fn, fnWithExtra, {}, { a: "hi", badDef: -1 }],
+      ],
+      [
+        "object non-strict with only strict/lazy-strict fields leaves Function unchanged",
+        yup
+          .object({
+            pair: yup.tuple([yup.number().required()]).required(),
+            tree: StrictTree,
+            arr: yup.array(yup.number().required()).strict(),
+          })
+          .exact()
+          .nullable()
+          .default({}),
+        [fn, fnWithExtra, null, undefined],
+      ],
+      [
+        "non-strict lazy Tree with name: trim().min(1) leaves Function unchanged (''.trim() === '')",
+        NonStrictTree,
+        [fn, { name: "  root  ", children: [] }, { name: "", children: [] }],
+      ],
+      [
+        "nested non-strict object field with default turns Function into plain object",
+        yup
+          .object({
+            hasOwnProperty: yup
+              .object({
+                req: yup.number().required(),
+                def: yup.number().default(-5),
+              })
+              .default({}),
+            constructor: yup.tuple([yup.number().required()]).nullable(),
+          })
+          .noUnknown()
+          .required(),
+        [fn, { hasOwnProperty: { req: 1 }, constructor: [1] }],
+      ],
+      [
+        "object loose copies own enumerable extra keys only & preserves isChanged=false non-enum",
+        yup
+          .object({
+            c: yup.mixed().nonNullable(),
+            valueOf: yup.string().required(),
+          })
+          .noUnknown(false)
+          .nullable(),
+        [nonEnumObj, inheritedObj, { valueOf: "ok", extra: 1 }],
+      ],
+      [
+        "strict object with non-enumerable declared key preserves JSON.stringify parity",
+        yup
+          .object({
+            default: yup.object({}).defined().default({}),
+          })
+          .noUnknown()
+          .strict(),
+        [nonEnumDef, { default: {} }],
+      ],
+      [
+        "object default on undefined shadows Object.prototype.constructor & validates Object.prototype.toString",
+        yup
+          .object({
+            constructor: yup.string().defined(),
+            toString: yup.boolean().strict(),
+          })
+          .defined(),
+        [undefined, {}, Object.create(null), { constructor: "ok", toString: true }, { constructor: "ok", toString: undefined }],
+      ],
+      [
+        "array preserves sparse holes across untyped, optional, defaulted object, and required elements",
+        yup.array(yup.object({ req: yup.boolean().defined() }).exact().nullable().default({})).nullable(),
+        [sparseObj, [null, undefined], [{ req: true }], []],
+      ],
+      [
+        "untyped array & required array sparse hole parity",
+        yup.array().min(1).defined().nullable(),
+        [sparse, ["a"], []],
+      ],
+      [
+        "tuple preserves sparse holes when unchanged & ignores nested object strictness at root",
+        yup.tuple([
+          yup
+            .object({
+              q: yup.mixed().required().default("a"),
+              line: yup.boolean().isFalse().defined().default(false).strict(),
+            })
+            .strict()
+            .stripUnknown(),
+        ]),
+        [[{}], [{ q: "x", line: false }]],
+      ],
+      [
+        "tuple sparse hole unchanged vs defaulted",
+        yup.tuple([yup.string(), yup.string()]),
+        [sparsePair, ["a", "b"]],
+      ],
+      [
+        "date._cast returns Invalid Date (!== input), turning nested Function field into plain object",
+        yup.object({
+          toString: yup
+            .object({
+              hasOwnProperty: yup.date().defined().nullable(),
+              req: yup.date().required().strict(),
+            })
+            .exact()
+            .default({}),
+        }),
+        [fn, { toString: { hasOwnProperty: null, req: new Date("2025-01-01T00:00:00Z") } }],
+      ],
+    ];
+
+    for (const [desc, schema, inputs] of cases) {
+      const failure = await verifyYupSchemaCase(
+        { description: desc, schema, sampleArb: fc.constant(null) },
+        inputs,
+      );
+      expect(failure, `[${desc}]`).toBeNull();
     }
   });
 });

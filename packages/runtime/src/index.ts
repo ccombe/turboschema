@@ -727,7 +727,7 @@ export function _yupCoerceDate(v: unknown): unknown {
     }
   }
   const ms = parseYupIsoDate(str);
-  return Number.isNaN(ms) ? v : new Date(ms);
+  return new Date(ms);
 }
 
 const TYPIA_DAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];

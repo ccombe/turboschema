@@ -87,6 +87,7 @@ export interface RawYupSchema {
   readonly cast?: (value: unknown, options?: Record<string, unknown>) => unknown;
   readonly isValidSync?: (value: unknown, options?: Record<string, unknown>) => boolean;
   readonly isType?: (value: unknown) => boolean;
+  readonly getDefault?: (options?: Record<string, unknown>) => unknown;
 }
 
 export function isYupSchema(schema: unknown): schema is RawYupSchema {
@@ -375,7 +376,9 @@ export function extractYupIR(schema: unknown, options: ExtractYupOptions = {}): 
           ? false
           : parentStrict || (!ignoreOwnStrict && resolved.spec?.strict === true);
       const resolvedInVal =
-        mode === "cast" ? false : inValidatingObject || resolved.type === "object";
+        mode === "cast"
+          ? false
+          : inValidatingObject || (resolved.type === "object" && !ignoreOwnStrict);
       const resolvedSeen = getSeen(resolvedStrict, resolvedInVal);
       const existingTarget = resolvedSeen.get(resolved);
 
@@ -417,7 +420,9 @@ export function extractYupIR(schema: unknown, options: ExtractYupOptions = {}): 
     const effectiveStrict =
       mode === "cast" ? false : parentStrict || (!ignoreOwnStrict && raw.spec?.strict === true);
     const nextInValidatingObject =
-      mode === "cast" ? false : inValidatingObject || raw.type === "object";
+      mode === "cast"
+        ? false
+        : inValidatingObject || (raw.type === "object" && !ignoreOwnStrict);
 
     const seen = getSeen(effectiveStrict, nextInValidatingObject);
     const existing = seen.get(raw);
@@ -487,28 +492,31 @@ export function extractYupIR(schema: unknown, options: ExtractYupOptions = {}): 
         coreNode = buildObjectNode(raw, path, effectiveStrict, inValidatingObject);
         break;
       case "mixed":
-        coreNode = buildMixedNode(raw, path, isNullable, isOptional);
+        coreNode = buildMixedNode(raw, path);
         break;
       default:
         fail(path, `unsupported Yup schema type '${raw.type}'`);
     }
 
-    // 2. Apply oneOf (whitelist — skips null/undefined because it lives inside nullable/optional)
+    // 2. Apply oneOf (whitelist — skips null/undefined because skipAbsent is true in Yup;
+    //    null and undefined are governed exclusively by spec.nullable and default/spec.optional)
     if (mode === "validate" && whitelistValues !== null) {
-      if (raw.type === "mixed") {
+      const nonAbsentWhitelist = whitelistValues.filter((v) => v !== null && v !== undefined);
+      if (nonAbsentWhitelist.length === 0) {
+        coreNode = { kind: "never" };
+      } else if (raw.type === "mixed") {
         // mixed().oneOf([...]) has no type coercion or other checks; literal is exact!
-        coreNode = { kind: "literal", values: whitelistValues };
+        coreNode = { kind: "literal", values: nonAbsentWhitelist };
       } else {
         const baseId = alloc(coreNode);
-        const litId = alloc({ kind: "literal", values: whitelistValues });
+        const litId = alloc({ kind: "literal", values: nonAbsentWhitelist });
         coreNode = { kind: "pipe", in: baseId, out: litId };
       }
     }
 
-    // 3. Apply nullable wrapper (except mixed without whitelist, which already encodes nullability)
-    const mixedEncodedAbsence = raw.type === "mixed" && !(mode === "validate" && whitelistValues !== null);
+    // 3. Apply nullable wrapper uniformly across all schema types (including mixed)
     let wrappedNode: IRNode = coreNode;
-    if (!mixedEncodedAbsence && isNullable) {
+    if (isNullable) {
       wrappedNode = { kind: "nullable", inner: alloc(wrappedNode) };
     }
 
@@ -539,20 +547,28 @@ export function extractYupIR(schema: unknown, options: ExtractYupOptions = {}): 
           }
         }
       } else if (raw.type === "object" && raw.fields && Object.keys(raw.fields).length > 0) {
-        // Non-empty non-strict ObjectSchema invents `{}` on `undefined` input and casts all fields.
+        // Non-empty non-strict ObjectSchema invents a default object via _getDefault() on `undefined`
+        // input (setting every declared key to `field.getDefault()`, shadowing Object.prototype keys
+        // like `constructor` and honoring strict child defaults), then casts it.
         // Place prefault INSIDE nullable so `null` still returns `null` when `.nullable()` is set.
+        const rawDefObj =
+          typeof raw.getDefault === "function" ? raw.getDefault() : {};
+        const defConst = serializeConstValue(
+          rawDefObj !== undefined ? rawDefObj : {},
+          `${path}(default)`,
+        );
         if (isNullable && wrappedNode.kind === "nullable") {
           const prefaultedId = alloc({
             kind: "prefault",
             inner: wrappedNode.inner,
-            value: { kind: "object", entries: [] },
+            value: defConst,
           });
           wrappedNode = { kind: "nullable", inner: prefaultedId };
         } else {
           wrappedNode = {
             kind: "prefault",
             inner: alloc(wrappedNode),
-            value: { kind: "object", entries: [] },
+            value: defConst,
           };
         }
         handledUndefined = true;
@@ -928,7 +944,21 @@ export function extractYupIR(schema: unknown, options: ExtractYupOptions = {}): 
         ? visit(raw.innerType, `${path}[]`, effectiveStrict, inValidatingObject, !effectiveStrict)
         : alloc({ kind: "unknown" });
 
-    return { kind: "array", element, checks };
+    let sparseMode: "skip" | "reject" = "skip";
+    if (mode === "validate" && isYupSchema(raw.innerType)) {
+      const holeValid =
+        typeof raw.innerType.isValidSync === "function"
+          ? Boolean(raw.innerType.isValidSync(undefined, { strict: true }))
+          : raw.innerType.spec?.optional !== false;
+      sparseMode = holeValid ? "skip" : "reject";
+    }
+
+    return {
+      kind: "array",
+      element,
+      checks,
+      preserveSparseHoles: sparseMode,
+    };
   }
 
   function buildTupleNode(
@@ -1003,6 +1033,9 @@ export function extractYupIR(schema: unknown, options: ExtractYupOptions = {}): 
 
     const fields = raw.fields ?? {};
     const properties: ObjectPropertyIR[] = [];
+    const yupFnDefaultKeys: string[] = [];
+    const yupStrictFieldKeys: string[] = [];
+    const yupProtoRejectKeys: string[] = [];
     for (const [k, fieldSchema] of Object.entries(fields)) {
       if (isYupRef(fieldSchema)) {
         fail(`${path}.${k}`, "yup.ref() in object shape cannot be compiled AOT");
@@ -1018,6 +1051,44 @@ export function extractYupIR(schema: unknown, options: ExtractYupOptions = {}): 
         ignoreFieldStrict,
       );
       properties.push({ key: k, schema: fieldId });
+
+      // Track per-field strictness and default-on-undefined for exact Yup ObjectSchema._cast
+      // behavior on function inputs (unwrapping yup.lazy() just like ObjectSchema._cast's field.resolve()).
+      if (mode === "validate" && !effectiveStrict && isYupSchema(fieldSchema)) {
+        let resolvedField: RawYupSchema = fieldSchema;
+        if (resolvedField.type === "lazy" && typeof resolvedField.builder === "function") {
+          const r: unknown = Reflect.apply(resolvedField.builder, resolvedField, [undefined, {}]);
+          if (isYupSchema(r)) resolvedField = r;
+        }
+        if (resolvedField.spec?.strict === true && inValidatingObject) {
+          yupStrictFieldKeys.push(k);
+        } else {
+          try {
+            if (typeof resolvedField.cast === "function") {
+              const casted = resolvedField.cast(undefined, { assert: false });
+              if (casted !== undefined) yupFnDefaultKeys.push(k);
+            }
+          } catch {
+            yupFnDefaultKeys.push(k);
+          }
+        }
+        // When a declared key exists on Object.prototype (e.g. toString/constructor/valueOf) and
+        // casting yields `undefined`, ObjectSchema._cast omits it from intermediateValue = {}, so
+        // ObjectSchema._validate subsequently validates Object.prototype[k] strictly.
+        if (k !== "__proto__" && Object.prototype.hasOwnProperty.call(Object.prototype, k)) {
+          const protoVal: unknown = Reflect.get(Object.prototype, k);
+          let protoOk = false;
+          try {
+            protoOk =
+              typeof resolvedField.isValidSync === "function"
+                ? Boolean(resolvedField.isValidSync(protoVal, { strict: true }))
+                : false;
+          } catch {
+            protoOk = false;
+          }
+          if (!protoOk) yupProtoRejectKeys.push(k);
+        }
+      }
     }
 
     return {
@@ -1025,16 +1096,16 @@ export function extractYupIR(schema: unknown, options: ExtractYupOptions = {}): 
       mode: objMode,
       properties,
       plainObjectOnly: true,
+      ownKeysOnly: true,
+      yupObject: mode === "cast" ? "cast" : effectiveStrict ? "strict" : "validate",
+      ...(yupFnDefaultKeys.length > 0 ? { yupFnDefaultKeys } : {}),
+      ...(yupStrictFieldKeys.length > 0 ? { yupStrictFieldKeys } : {}),
+      ...(yupProtoRejectKeys.length > 0 ? { yupProtoRejectKeys } : {}),
       ...(effectiveStrict ? {} : { omitUndefinedProps: true }),
     };
   }
 
-  function buildMixedNode(
-    raw: RawYupSchema,
-    path: string,
-    isNullable: boolean,
-    isOptional: boolean,
-  ): IRNode {
+  function buildMixedNode(raw: RawYupSchema, path: string): IRNode {
     if (raw.transforms && raw.transforms.length > 0) {
       fail(path, "custom or unsupported mixed .transform() cannot be compiled AOT");
     }
@@ -1047,13 +1118,7 @@ export function extractYupIR(schema: unknown, options: ExtractYupOptions = {}): 
       fail(path, `custom or unsupported mixed .test('${name}') cannot be compiled AOT`);
     }
 
-    const excluded: PrimitiveLiteral[] = [];
-    if (!isNullable) excluded.push(null);
-    if (!isOptional) excluded.push(undefined);
-    if (excluded.length === 0) {
-      return { kind: "unknown" };
-    }
-    return { kind: "exclude", inner: alloc({ kind: "unknown" }), values: excluded };
+    return { kind: "exclude", inner: alloc({ kind: "unknown" }), values: [null, undefined] };
   }
 
   const rootId = visit(schema, "$", false, false);

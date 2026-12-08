@@ -30,6 +30,7 @@ import {
 import {
   PROTO_KEYS,
   canRejectKeys,
+  emitYupObjectBody,
   isIntegerNumberFormat,
   jsConstExpr,
   jsDynamicPropAssign,
@@ -443,6 +444,8 @@ class ParseEmitter {
     mut: boolean,
     suppressStrict: boolean,
   ): string[] {
+    const effectiveMode =
+      suppressStrict && node.mode.kind === "strict" ? ({ kind: "strip" } as const) : node.mode;
     if (node.preserveObjectIdentity) {
       return emitIdentityPreservingObjectBody(
         {
@@ -461,6 +464,19 @@ class ParseEmitter {
         suppressStrict,
       );
     }
+    if (node.yupObject !== undefined) {
+      return emitYupObjectBody(node, effectiveMode, {
+        ir: this.ir,
+        callFn: (id) => this.callFn(id),
+        addKeySet: (keys) => this.addKeySet(keys),
+        useProp: () => this.useProp(),
+        useRuntime: (name) => {
+          this.runtimeImports.add(name);
+        },
+        tryEmitInlineLeaf: (id, vVar, indent, propSegExpr) =>
+          this.tryEmitInlineLeaf(id, vVar, indent, propSegExpr),
+      });
+    }
 
     const objGuard = node.acceptsFunction
       ? `  if ((typeof v !== "object" || v === null) && typeof v !== "function") return _fail("expected object");`
@@ -470,9 +486,6 @@ class ParseEmitter {
           ? `  if (Object.prototype.toString.call(v) !== "[object Object]") return _fail("expected object");`
         : `  if (typeof v !== "object" || v === null || Array.isArray(v)) return _fail("expected object");`;
     const lines: string[] = [objGuard];
-
-    const effectiveMode =
-      suppressStrict && node.mode.kind === "strict" ? ({ kind: "strip" } as const) : node.mode;
 
     if (node.preserveRef && !mut && effectiveMode.kind !== "strip") {
       if (node.properties.length > 0 || effectiveMode.kind === "catchall") this.useProp();
@@ -523,7 +536,6 @@ class ParseEmitter {
       lines.push(`  return v;`);
       return lines;
     }
-
     const needsOutputObj = mut || effectiveMode.kind === "strip";
     if (needsOutputObj) {
       lines.push(`  const _o = {};`);
@@ -1185,6 +1197,29 @@ class ParseEmitter {
           lines.push(`    if (!Object.is(_r, _el)) { if (_out === v) _out = v.slice(); _out[_i] = _r; }`);
           lines.push(`  }`);
           lines.push(`  return _out;`);
+        } else if (node.preserveSparseHoles !== undefined) {
+          const elNode = this.ir.nodes[node.element];
+          if (elNode?.kind === "unknown") {
+            lines.push(`  return v;`);
+            break;
+          }
+          lines.push(`  let _out = null;`);
+          lines.push(`  for (let _i = 0, _len = v.length; _i < _len; _i++) {`);
+          if (node.preserveSparseHoles === "skip") {
+            lines.push(`    if (!Object.hasOwn(v, _i)) continue;`);
+          } else {
+            lines.push(`    if (!Object.hasOwn(v, _i)) { _fail("missing array item"); return _prop("[" + _i + "]"); }`);
+          }
+          lines.push(`    const _el = v[_i];`);
+          lines.push(`    const _r = ${this.callFn(node.element)}(_el);`);
+          lines.push(`    if (_r === _ERR) return _prop("[" + _i + "]");`);
+          lines.push(`    if (_out !== null) { _out[_i] = _r; } else if (_r !== _el) {`);
+          lines.push(`      _out = new Array(_len);`);
+          lines.push(`      for (let _j = 0; _j < _i; _j++) { if (Object.hasOwn(v, _j)) _out[_j] = v[_j]; }`);
+          lines.push(`      _out[_i] = _r;`);
+          lines.push(`    }`);
+          lines.push(`  }`);
+          lines.push(`  return _out ?? v;`);
         } else if (mut) {
           lines.push(`  const _len = v.length;`);
           lines.push(`  const _out = new Array(_len);`);
@@ -1406,10 +1441,15 @@ class ParseEmitter {
           lines.push(`  return _out;`);
         } else if (mut) {
           lines.push(`  const _out = new Array(v.length);`);
+          if (node.exactLength) lines.push(`  let _ch = false;`);
           for (let i = 0; i < node.items.length; i++) {
             const itemId = node.items[i];
             if (itemId === undefined) continue;
-            lines.push(`  { const _r = ${this.callFn(itemId)}(v[${i}]); if (_r === _ERR) return _prop("[${i}]"); _out[${i}] = _r; }`);
+            if (node.exactLength) {
+              lines.push(`  { const _iv = v[${i}]; const _r = ${this.callFn(itemId)}(_iv); if (_r === _ERR) return _prop("[${i}]"); _out[${i}] = _r; if (_r !== _iv) _ch = true; }`);
+            } else {
+              lines.push(`  { const _r = ${this.callFn(itemId)}(v[${i}]); if (_r === _ERR) return _prop("[${i}]"); _out[${i}] = _r; }`);
+            }
           }
           if (node.rest !== null) {
             lines.push(`  for (let _i = ${node.items.length}; _i < v.length; _i++) {`);
@@ -1418,11 +1458,12 @@ class ParseEmitter {
             lines.push(`    _out[_i] = _r;`);
             lines.push(`  }`);
           }
-          lines.push(`  return _out;`);
+          lines.push(node.exactLength ? `  return _ch ? _out : v;` : `  return _out;`);
         } else {
           const checkHoles =
-            node.items.some((itemId) => mayAcceptUndefined(this.ir.nodes, itemId)) ||
-            (node.rest !== null && mayAcceptUndefined(this.ir.nodes, node.rest));
+            !node.exactLength &&
+            (node.items.some((itemId) => mayAcceptUndefined(this.ir.nodes, itemId)) ||
+              (node.rest !== null && mayAcceptUndefined(this.ir.nodes, node.rest)));
           lines.push(`  let _out = null;`);
           for (let i = 0; i < node.items.length; i++) {
             const itemId = node.items[i];

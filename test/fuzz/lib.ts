@@ -1618,7 +1618,9 @@ export interface FuzzFailure {
     | "input_mutation"
     | "default_aliasing"
     | "json_parser"
-    | "stringify";
+    | "stringify"
+    | "cast"
+    | "auto_bundle";
   readonly detail: string;
   readonly inputPreview?: string;
 }

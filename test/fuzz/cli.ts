@@ -2,7 +2,7 @@
  * Deep differential fuzzing runner (`bun run fuzz`).
  *
  * Usage:
- *   bun run fuzz [--schemas=500] [--inputs=80] [--depth=3] [--seed=12345] [--zod-only|--valibot-only|--effect-only|--typia-only|--arktype-only]
+ *   bun run fuzz [--schemas=500] [--inputs=80] [--depth=3] [--seed=12345] [--zod-only|--valibot-only|--effect-only|--typia-only|--arktype-only|--yup-only]
  */
 
 import { runArkTypeAutoBundleFuzzCampaign, runArkTypeFuzzCampaign } from "./arktype.ts";
@@ -10,6 +10,7 @@ import { runEffectFuzzCampaign } from "./effect.ts";
 import { runFuzzCampaign, type FuzzFailure } from "./lib.ts";
 import { runTypiaFuzzCampaign } from "./typia.ts";
 import { runValibotFuzzCampaign } from "./valibot.ts";
+import { runYupBundledAutoFuzzCampaign, runYupFuzzCampaign } from "./yup.ts";
 
 function readNumArg(prefix: string, fallback: number): number {
   const arg = process.argv.find((a) => a.startsWith(prefix));
@@ -27,7 +28,8 @@ const valibotOnly = process.argv.includes("--valibot-only");
 const effectOnly = process.argv.includes("--effect-only");
 const typiaOnly = process.argv.includes("--typia-only");
 const arktypeOnly = process.argv.includes("--arktype-only");
-const runAll = !zodOnly && !valibotOnly && !effectOnly && !typiaOnly && !arktypeOnly;
+const yupOnly = process.argv.includes("--yup-only");
+const runAll = !zodOnly && !valibotOnly && !effectOnly && !typiaOnly && !arktypeOnly && !yupOnly;
 
 function reportFailures(label: string, failures: ReadonlyArray<FuzzFailure>): void {
   console.error(`[turboschema fuzz] FAIL (${label}): ${failures.length} / ${schemaCount} schemas failed (seed=${seed}):`);
@@ -164,6 +166,40 @@ if (runAll || arktypeOnly) {
     for (const f of autoFailures) {
       console.error(`  ${f.caseName}: ${f.detail}`);
     }
+  }
+}
+
+if (runAll || yupOnly) {
+  console.log(
+    `[turboschema fuzz] running ${schemaCount} random Yup v1 schemas (depth<=${maxDepth}) x ${inputsPerSchema} sampled + adversarial inputs (seed=${seed})...`,
+  );
+  const t0 = performance.now();
+  const yupFailures = await runYupFuzzCampaign({
+    schemaCount,
+    inputsPerSchema,
+    maxDepth,
+    seed,
+  });
+  const elapsedMs = (performance.now() - t0).toFixed(0);
+  if (yupFailures.length === 0) {
+    console.log(
+      `[turboschema fuzz] PASS (Yup v1): ${schemaCount} schemas verified with 0 failures in ${elapsedMs}ms (seed=${seed}).`,
+    );
+  } else {
+    totalFailures += yupFailures.length;
+    reportFailures("Yup v1", yupFailures);
+  }
+
+  const tAuto = performance.now();
+  const autoFailures = await runYupBundledAutoFuzzCampaign({ seed, caseCount: 12 });
+  const autoMs = (performance.now() - tAuto).toFixed(0);
+  if (autoFailures.length === 0) {
+    console.log(
+      `[turboschema fuzz] PASS (Yup v1 bundled auto-mode): verified with 0 failures in ${autoMs}ms (seed=${seed}).`,
+    );
+  } else {
+    totalFailures += autoFailures.length;
+    reportFailures("Yup v1 bundled auto-mode", autoFailures);
   }
 }
 

@@ -1,8 +1,10 @@
 import type {
+  CompiledIR,
   ConstExprIR,
   IRNode,
   NodeId,
   NumberCheckIR,
+  ObjectModeIR,
   PrimitiveLiteral,
   RegexSpec,
 } from "@turboschema/ir";
@@ -213,4 +215,247 @@ export function canRejectKeys(
     );
   }
   return false;
+}
+
+export interface YupObjectEmitHooks {
+  readonly ir: CompiledIR;
+  readonly callFn: (id: NodeId) => string;
+  readonly addKeySet: (keys: ReadonlyArray<string>) => string;
+  readonly useProp: () => void;
+  readonly useRuntime: (name: string) => void;
+  readonly tryEmitInlineLeaf: (
+    id: NodeId,
+    vVar: string,
+    indent: string,
+    propSegExpr?: string,
+  ) => string[] | null;
+}
+
+function unwrapYupCoreNode(nodes: ReadonlyArray<IRNode>, id: NodeId): IRNode | undefined {
+  let cur: IRNode | undefined = nodes[id];
+  const seen = new Set<NodeId>();
+  while (cur) {
+    let nextId: NodeId | undefined;
+    if (
+      cur.kind === "optional" ||
+      cur.kind === "nullable" ||
+      cur.kind === "default" ||
+      cur.kind === "prefault" ||
+      cur.kind === "exclude"
+    ) {
+      nextId = cur.inner;
+    } else if (cur.kind === "pipe") {
+      nextId = cur.in;
+    } else {
+      return cur;
+    }
+    if (seen.has(nextId)) return undefined;
+    seen.add(nextId);
+    cur = nodes[nextId];
+  }
+  return undefined;
+}
+
+function emitYupFnCastMutatesStmt(
+  propSchemaId: NodeId,
+  hooks: YupObjectEmitHooks,
+): string | null {
+  const core = unwrapYupCoreNode(hooks.ir.nodes, propSchemaId);
+  if (!core) return null;
+  switch (core.kind) {
+    case "string": {
+      const overwrites = core.checks.filter(
+        (c): c is Extract<typeof c, { kind: "overwrite" }> => c.kind === "overwrite",
+      );
+      if (!core.coerce && overwrites.length === 0) return null;
+      const steps: string[] = [];
+      if (core.coerce) {
+        hooks.useRuntime("_yupCoerceString");
+        steps.push(`let _c = _yupCoerceString(_iv);`);
+      } else {
+        steps.push(`let _c = _iv;`);
+      }
+      if (overwrites.length > 0) {
+        const ops = overwrites
+          .map((o) =>
+            o.op === "trim"
+              ? `_c = _c.trim();`
+              : o.op === "toLowerCase"
+                ? `_c = _c.toLowerCase();`
+                : o.op === "toUpperCase"
+                  ? `_c = _c.toUpperCase();`
+                  : "",
+          )
+          .filter(Boolean)
+          .join(" ");
+        if (ops) steps.push(`if (typeof _c === "string") { ${ops} }`);
+      }
+      steps.push(`if (_c !== _iv) _fc = true;`);
+      return steps.join(" ");
+    }
+    case "number":
+      if (!core.coerce) return null;
+      hooks.useRuntime("_yupCoerceNumber");
+      return `if (_yupCoerceNumber(_iv) !== _iv) _fc = true;`;
+    case "boolean":
+      if (!core.coerce) return null;
+      hooks.useRuntime("_yupCoerceBoolean");
+      return `if (_yupCoerceBoolean(_iv) !== _iv) _fc = true;`;
+    case "date":
+      if (!core.coerce) return null;
+      hooks.useRuntime("_yupCoerceDate");
+      return `if (_yupCoerceDate(_iv) !== _iv) _fc = true;`;
+    case "array":
+    case "tuple":
+      return `if (Array.isArray(_iv)) { const _r = ${hooks.callFn(propSchemaId)}(_iv); if (_r !== _ERR && _r !== _iv) _fc = true; }`;
+    case "object":
+      return `if (typeof _iv === "function") { if (${hooks.callFn(propSchemaId)}(_iv) !== _iv) _fc = true; } else if (Object.prototype.toString.call(_iv) === "[object Object]") { const _r = ${hooks.callFn(propSchemaId)}(_iv); if (_r !== _ERR && _r !== _iv) _fc = true; }`;
+    default:
+      return null;
+  }
+}
+
+/**
+ * Emits exact Yup v1 ObjectSchema validation / cast semantics:
+ *  - Accepts `[object Object]` or `typeof v === "function"`
+ *  - Strict mode: validates fields on plain objects, checks own unknown keys when exact/noUnknown,
+ *    skips field validation on functions, and returns `v` zero-copy without cloning
+ *  - Non-strict validate & cast: tracks `isChanged` matching Yup's `ObjectSchema._cast`,
+ *    omits undefined declared fields, copies only own enumerable unknown keys (`Object.keys(v)`),
+ *    returns `v` unchanged when `!isChanged` (preserving non-enumerable props & function identity),
+ *    and skips field validation on functions that `_cast` leaves unchanged.
+ */
+export function emitYupObjectBody(
+  node: Extract<IRNode, { kind: "object" }>,
+  effectiveMode: ObjectModeIR,
+  hooks: YupObjectEmitHooks,
+): string[] {
+  const yupMode = node.yupObject;
+  const activeProps = node.properties.filter((p) => p.key !== "__proto__");
+  if (activeProps.length > 0) hooks.useProp();
+
+  const lines: string[] = [
+    `  if (Object.prototype.toString.call(v) !== "[object Object]" && typeof v !== "function") return _fail("expected object");`,
+  ];
+
+  const needKeySet =
+    effectiveMode.kind === "strict" ||
+    effectiveMode.kind === "strip" ||
+    effectiveMode.kind === "loose";
+  const ks = needKeySet && activeProps.length > 0 ? hooks.addKeySet(activeProps.map((p) => p.key)) : null;
+  const isUnknownCond = ks ? `!${ks}.has(_k)` : "true";
+
+  if (yupMode === "strict") {
+    if (effectiveMode.kind === "strict") {
+      lines.push(`  for (const _k of Object.keys(v)) { if (${isUnknownCond}) return _fail("unrecognized keys"); }`);
+    }
+    lines.push(`  if (typeof v === "function") return v;`);
+    for (const [idx, prop] of activeProps.entries()) {
+      const keyLit = jsString(prop.key);
+      const segLit = jsString(`.${prop.key}`);
+      const readExpr = jsPropAccess("v", prop.key);
+      const optin = hooks.ir.optin[prop.schema];
+      const protoKey = PROTO_KEYS.has(prop.key);
+      const acceptsUndef = mayAcceptUndefined(hooks.ir.nodes, prop.schema);
+      const inlineLines =
+        optin === undefined && !protoKey && !acceptsUndef
+          ? hooks.tryEmitInlineLeaf(prop.schema, `_f${idx}`, "  ", segLit)
+          : null;
+      if (inlineLines) {
+        lines.push(`  const _f${idx} = ${readExpr};`);
+        lines.push(...inlineLines);
+      } else {
+        lines.push(`  { const _r = ${hooks.callFn(prop.schema)}(${keyLit} in v ? ${readExpr} : undefined); if (_r === _ERR) return _prop(${segLit}); }`);
+      }
+    }
+    lines.push(`  return v;`);
+    return lines;
+  }
+
+  // Non-strict validate or cast mode
+  if (yupMode === "validate") {
+    const defaultKeys = new Set(node.yupFnDefaultKeys ?? []);
+    const strictFieldKeys = new Set(node.yupStrictFieldKeys ?? []);
+    lines.push(`  if (typeof v === "function") {`);
+    if (effectiveMode.kind === "strict") {
+      lines.push(`    for (const _k of Object.keys(v)) { if (${isUnknownCond}) return _fail("unrecognized keys"); }`);
+    }
+    lines.push(`    let _fc = false;`);
+    if (effectiveMode.kind === "strip") {
+      lines.push(`    for (const _k of Object.keys(v)) { if (${isUnknownCond}) { _fc = true; break; } }`);
+    }
+    for (const prop of activeProps) {
+      if (strictFieldKeys.has(prop.key)) continue;
+      const keyLit = jsString(prop.key);
+      const readExpr = jsPropAccess("v", prop.key);
+      const hasDef = defaultKeys.has(prop.key);
+      const castStmt = emitYupFnCastMutatesStmt(prop.schema, hooks);
+      if (!hasDef && !castStmt) {
+        lines.push(`    if (!_fc && (${keyLit} in v) && ${readExpr} === undefined) _fc = true;`);
+      } else {
+        lines.push(`    if (!_fc) {`);
+        lines.push(`      const _ex = ${keyLit} in v;`);
+        lines.push(`      const _iv = _ex ? ${readExpr} : undefined;`);
+        if (hasDef) {
+          lines.push(`      if (_iv === undefined) { _fc = true; }`);
+        } else {
+          lines.push(`      if (_iv === undefined) { if (_ex) _fc = true; }`);
+        }
+        if (castStmt) {
+          lines.push(`      else { ${castStmt} }`);
+        }
+        lines.push(`    }`);
+      }
+    }
+    lines.push(`    if (!_fc) return v;`);
+    lines.push(`  }`);
+  }
+
+  const protoRejectKeys = new Set(node.yupProtoRejectKeys ?? []);
+  lines.push(`  const _o = {};`);
+  lines.push(`  let _ch = false;`);
+
+  for (const [idx, prop] of activeProps.entries()) {
+    const keyLit = jsString(prop.key);
+    const segLit = jsString(`.${prop.key}`);
+    const readExpr = jsPropAccess("v", prop.key);
+    const optin = hooks.ir.optin[prop.schema];
+    const protoKey = PROTO_KEYS.has(prop.key);
+    const acceptsUndef = mayAcceptUndefined(hooks.ir.nodes, prop.schema);
+    const propMut = hooks.ir.mutates[prop.schema] === true;
+    const inlineLines =
+      optin === undefined && !protoKey && !acceptsUndef && !propMut
+        ? hooks.tryEmitInlineLeaf(prop.schema, `_f${idx}`, "  ", segLit)
+        : null;
+    if (inlineLines) {
+      lines.push(`  const _f${idx} = ${readExpr};`);
+      lines.push(...inlineLines);
+      lines.push(`  ${jsPropAssign("_o", prop.key, `_f${idx}`)}`);
+    } else {
+      lines.push(`  {`);
+      lines.push(`    const _ex = ${keyLit} in v;`);
+      lines.push(`    const _iv = _ex ? ${readExpr} : undefined;`);
+      lines.push(`    const _r = ${hooks.callFn(prop.schema)}(_iv);`);
+      lines.push(`    if (_r === _ERR) return _prop(${segLit});`);
+      if (yupMode === "validate" && protoRejectKeys.has(prop.key)) {
+        lines.push(`    if (_r !== undefined) { ${jsPropAssign("_o", prop.key, "_r")} if (!_ex || _r !== _iv) _ch = true; } else { _fail("invalid inherited property"); return _prop(${segLit}); }`);
+      } else if (yupMode === "validate" && protoKey) {
+        lines.push(`    if (_r !== undefined) { ${jsPropAssign("_o", prop.key, "_r")} if (!_ex || _r !== _iv) _ch = true; } else { _ch = true; }`);
+      } else {
+        lines.push(`    if (_r !== undefined) { ${jsPropAssign("_o", prop.key, "_r")} if (!_ex || _r !== _iv) _ch = true; } else if (_ex) { _ch = true; }`);
+      }
+      lines.push(`  }`);
+    }
+  }
+
+  if (effectiveMode.kind === "strict") {
+    lines.push(`  for (const _k of Object.keys(v)) { if (${isUnknownCond}) return _fail("unrecognized keys"); }`);
+  } else if (effectiveMode.kind === "strip") {
+    lines.push(`  if (!_ch) { for (const _k of Object.keys(v)) { if (${isUnknownCond}) { _ch = true; break; } } }`);
+  } else if (effectiveMode.kind === "loose") {
+    lines.push(`  for (const _k of Object.keys(v)) { if (${isUnknownCond} && _k !== "__proto__") _o[_k] = v[_k]; }`);
+  }
+
+  lines.push(`  return _ch ? _o : v;`);
+  return lines;
 }
