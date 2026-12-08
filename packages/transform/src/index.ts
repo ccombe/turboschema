@@ -44,6 +44,8 @@ export interface SchemaFrontend {
   extract(schema: unknown, options?: ExtractOptions): CompiledIR;
   /** Optional input-only extractor for type-guard methods that skip morphs (e.g. ArkType `.allows()`). */
   extractAllows?(schema: unknown): CompiledIR;
+  /** Optional cast-only extractor (e.g. Yup `.cast()`). */
+  extractCast?(schema: unknown): CompiledIR;
 }
 
 export type UnsupportedBehavior = "fallback" | "warn" | "error";
@@ -79,7 +81,7 @@ export interface TurboSchemaTransformOptions {
 export type ZodOptTransformOptions = TurboSchemaTransformOptions;
 
 const BUILTIN_FRONTEND_LOADERS: ReadonlyArray<{
-  readonly id: "zod" | "valibot" | "arktype" | "effect";
+  readonly id: "zod" | "valibot" | "arktype" | "effect" | "yup";
   readonly packageNames: ReadonlyArray<string>;
   readonly autoTriggers: ReadonlyArray<string>;
   readonly load: () => Promise<SchemaFrontend | null>;
@@ -131,6 +133,19 @@ const BUILTIN_FRONTEND_LOADERS: ReadonlyArray<{
       try {
         const mod = await import("@turboschema/effect/extractor");
         return mod.effectFrontend;
+      } catch {
+        return null;
+      }
+    },
+  },
+  {
+    id: "yup",
+    packageNames: ["@turboschema/yup", "turboschema/yup"],
+    autoTriggers: ["yup", ".validateSync(", ".isValidSync(", ".cast("],
+    async load() {
+      try {
+        const mod = await import("@turboschema/yup/extractor");
+        return mod.yupFrontend;
       } catch {
         return null;
       }
@@ -857,8 +872,8 @@ interface AutoCallSite {
   readonly callNode: ts.CallExpression;
   readonly schemaNode: ts.Expression;
   readonly inputNode?: ts.Expression;
-  readonly method: "parse" | "safeParse" | "is" | "apply" | "asserts";
-  readonly style: "zod" | "valibot" | "arktype" | "effect";
+  readonly method: "parse" | "safeParse" | "is" | "apply" | "asserts" | "validateSync" | "isValidSync" | "cast";
+  readonly style: "zod" | "valibot" | "arktype" | "effect" | "yup";
   readonly extractOptions?: ExtractOptions;
 }
 
@@ -888,6 +903,12 @@ const EFFECT_AUTO_METHODS: Record<string, "parse" | "is" | "asserts"> = {
   decodeSync: "parse",
   is: "is",
   asserts: "asserts",
+};
+
+const YUP_AUTO_METHODS: Record<string, "validateSync" | "isValidSync" | "cast"> = {
+  validateSync: "validateSync",
+  isValidSync: "isValidSync",
+  cast: "cast",
 };
 
 function parseStaticEffectParseOptions(
@@ -943,6 +964,12 @@ function isValibotSpecifier(spec: string): boolean {
 function isArkTypeSpecifier(spec: string): boolean {
   return spec === "arktype" || spec.startsWith("arktype/");
 }
+
+function isYupSpecifier(spec: string): boolean {
+  return spec === "yup" || spec.startsWith("yup/");
+}
+
+const moduleYupCache = new Map<string, boolean>();
 
 const moduleArkTypeCache = new Map<string, boolean>();
 function resolveRelativeSourcePath(fromFile: string, specifier: string): string | null {
@@ -1040,6 +1067,38 @@ function moduleMentionsArkType(filePath: string, depth = 0): boolean {
   return false;
 }
 
+function moduleMentionsYup(filePath: string, depth = 0): boolean {
+  const cached = moduleYupCache.get(filePath);
+  if (cached !== undefined) return cached;
+  if (depth > 3) return false;
+  let text: string;
+  try {
+    text = readFileSync(filePath, "utf8");
+  } catch {
+    moduleYupCache.set(filePath, false);
+    return false;
+  }
+  if (/from\s+["']yup(?:\/[^"']*)?["']/.test(text)) {
+    moduleYupCache.set(filePath, true);
+    return true;
+  }
+  const re = /from\s+["'](\.[^"']+)["']/g;
+  let match: RegExpExecArray | null = re.exec(text);
+  while (match !== null) {
+    const spec = match[1];
+    if (spec) {
+      const target = resolveRelativeSourcePath(filePath, spec);
+      if (target && moduleMentionsYup(target, depth + 1)) {
+        moduleYupCache.set(filePath, true);
+        return true;
+      }
+    }
+    match = re.exec(text);
+  }
+  moduleYupCache.set(filePath, false);
+  return false;
+}
+
 function findAutoImports(
   sf: ts.SourceFile,
   filePath: string,
@@ -1059,6 +1118,9 @@ function findAutoImports(
   arktypeNamespaces: Set<string>;
   arktypeImportDecls: Set<ts.ImportDeclaration>;
   externalArkTypeCandidates: Set<string>;
+  yupBindings: Set<string>;
+  yupImportDecls: Set<ts.ImportDeclaration>;
+  externalYupCandidates: Set<string>;
   externalImportDecls: Set<ts.ImportDeclaration>;
 } {
   const valibotNamespaces = new Set<string>();
@@ -1076,6 +1138,9 @@ function findAutoImports(
   const arktypeNamespaces = new Set<string>();
   const arktypeImportDecls = new Set<ts.ImportDeclaration>();
   const externalArkTypeCandidates = new Set<string>();
+  const yupBindings = new Set<string>();
+  const yupImportDecls = new Set<ts.ImportDeclaration>();
+  const externalYupCandidates = new Set<string>();
   const externalImportDecls = new Set<ts.ImportDeclaration>();
   const moduleZodCache = new Map<string, boolean>();
 
@@ -1152,24 +1217,37 @@ function findAutoImports(
           }
         }
       }
+    } else if (isYupSpecifier(spec)) {
+      yupImportDecls.add(stmt);
+      if (clause.name) yupBindings.add(clause.name.text);
+      if (clause.namedBindings) {
+        if (ts.isNamespaceImport(clause.namedBindings)) {
+          yupBindings.add(clause.namedBindings.name.text);
+        } else if (ts.isNamedImports(clause.namedBindings)) {
+          for (const el of clause.namedBindings.elements) {
+            if (!el.isTypeOnly) yupBindings.add(el.name.text);
+          }
+        }
+      }
     } else if (spec.startsWith("./") || spec.startsWith("../")) {
       const resolved = resolveRelativeSourcePath(filePath, spec);
       if (resolved) {
-        if (moduleMentionsZod(resolved, new Map<string, boolean>())) {
+        const hasZod = moduleMentionsZod(resolved, moduleZodCache);
+        const hasArk = moduleMentionsArkType(resolved);
+        const hasYup = moduleMentionsYup(resolved);
+        if (hasZod || hasArk || hasYup) {
           externalImportDecls.add(stmt);
-          if (clause.name) externalZodCandidates.add(clause.name.text);
-          if (clause.namedBindings && ts.isNamedImports(clause.namedBindings)) {
-            for (const el of clause.namedBindings.elements) {
-              if (!el.isTypeOnly) externalZodCandidates.add(el.name.text);
-            }
-          }
-        }
-        if (moduleMentionsArkType(resolved)) {
-          externalImportDecls.add(stmt);
-          if (clause.name) externalArkTypeCandidates.add(clause.name.text);
-          if (clause.namedBindings && ts.isNamedImports(clause.namedBindings)) {
-            for (const el of clause.namedBindings.elements) {
-              if (!el.isTypeOnly) externalArkTypeCandidates.add(el.name.text);
+          const targets = [
+            ...(hasZod ? [externalZodCandidates] : []),
+            ...(hasArk ? [externalArkTypeCandidates] : []),
+            ...(hasYup ? [externalYupCandidates] : []),
+          ];
+          for (const set of targets) {
+            if (clause.name) set.add(clause.name.text);
+            if (clause.namedBindings && ts.isNamedImports(clause.namedBindings)) {
+              for (const el of clause.namedBindings.elements) {
+                if (!el.isTypeOnly) set.add(el.name.text);
+              }
             }
           }
         }
@@ -1193,6 +1271,9 @@ function findAutoImports(
     arktypeNamespaces,
     arktypeImportDecls,
     externalArkTypeCandidates,
+    yupBindings,
+    yupImportDecls,
+    externalYupCandidates,
     externalImportDecls,
   };
 }
@@ -1363,10 +1444,12 @@ function findAutoCalls(
   autoImports: ReturnType<typeof findAutoImports>,
   localZodSchemas: ReadonlySet<string>,
   localArkTypeSchemas: ReadonlySet<string>,
+  localYupSchemas: ReadonlySet<string>,
   hasZodFrontend: boolean,
   hasValibotFrontend: boolean,
   hasArkTypeFrontend: boolean,
   hasEffectFrontend: boolean,
+  hasYupFrontend: boolean,
 ): { calls: AutoCallSite[]; arkErrorChecks: ArkErrorCheckSite[] } {
   const calls: AutoCallSite[] = [];
   const arkErrorChecks: ArkErrorCheckSite[] = [];
@@ -1379,6 +1462,11 @@ function findAutoCalls(
     ...autoImports.arktypeBindings,
     ...localArkTypeSchemas,
     ...autoImports.externalArkTypeCandidates,
+  ]);
+  const allYupRoots = new Set<string>([
+    ...autoImports.yupBindings,
+    ...localYupSchemas,
+    ...autoImports.externalYupCandidates,
   ]);
 
   function walk(node: ts.Node, shadowed: ReadonlySet<string>): void {
@@ -1528,6 +1616,52 @@ function findAutoCalls(
           }
         }
       }
+      // 2b. Yup auto-calls: Schema.validateSync(input) / Schema.isValidSync(input) / Schema.cast(input)
+      //    (exact 1 non-spread arg; skips async validate()/isValid() and custom options calls)
+      if (
+        hasYupFrontend &&
+        node.arguments.length === 1 &&
+        ts.isPropertyAccessExpression(expr)
+      ) {
+        const inputArg = node.arguments[0];
+        const method = YUP_AUTO_METHODS[expr.name.text];
+        if (method && inputArg && !ts.isSpreadElement(inputArg)) {
+          const receiver = expr.expression;
+          let isCandidate = false;
+          if (ts.isIdentifier(receiver)) {
+            const name = receiver.text;
+            if (
+              !shadowed.has(name) &&
+              !NON_SCHEMA_GLOBALS.has(name) &&
+              (localYupSchemas.has(name) || autoImports.externalYupCandidates.has(name))
+            ) {
+              isCandidate = true;
+            }
+          } else if (allYupRoots.size > 0 && isSchemaBuilderChain(receiver, allYupRoots)) {
+            const refs = collectReferencedIdentifiers(receiver);
+            let anyShadowed = false;
+            for (const r of refs) {
+              if (shadowed.has(r)) {
+                anyShadowed = true;
+                break;
+              }
+            }
+            if (!anyShadowed) isCandidate = true;
+          }
+          if (isCandidate) {
+            calls.push({
+              callNode: node,
+              schemaNode: receiver,
+              inputNode: inputArg,
+              method,
+              style: "yup",
+            });
+            // Still walk into inputArg to catch nested Outer.validateSync(Inner.cast(x))
+            walk(inputArg, shadowed);
+            return;
+          }
+        }
+      }
 
       // 3. ArkType method auto-calls: Schema.assert(input) / Schema.allows(input) (exact 1 non-spread arg)
       if (
@@ -1647,11 +1781,13 @@ export async function transformSource(
   let valibotFrontendRef: SchemaFrontend | undefined;
   let arktypeFrontendRef: SchemaFrontend | undefined;
   let effectFrontendRef: SchemaFrontend | undefined;
+  let yupFrontendRef: SchemaFrontend | undefined;
   for (const fe of frontends) {
     if (fe.schemaImportSpecifiers.includes("zod")) zodFrontendRef = fe;
     if (fe.schemaImportSpecifiers.includes("valibot")) valibotFrontendRef = fe;
     if (fe.schemaImportSpecifiers.includes("arktype")) arktypeFrontendRef = fe;
     if (fe.schemaImportSpecifiers.includes("effect/Schema")) effectFrontendRef = fe;
+    if (fe.schemaImportSpecifiers.includes("yup")) yupFrontendRef = fe;
     for (const pkg of fe.packageNames) {
       packageNames.add(pkg);
       frontendByPkg.set(pkg, fe);
@@ -1691,6 +1827,9 @@ export async function transformSource(
         autoImports.externalArkTypeCandidates,
       )
     : new Set<string>();
+  const localYupSchemas = autoImports
+    ? collectLocalZodSchemas(sf, autoImports.yupBindings, autoImports.externalYupCandidates)
+    : new Set<string>();
   const autoDiscovery = autoImports
     ? findAutoCalls(
         sf,
@@ -1698,10 +1837,12 @@ export async function transformSource(
         autoImports,
         localZodSchemas,
         localArkTypeSchemas,
+        localYupSchemas,
         zodFrontendRef !== undefined,
         valibotFrontendRef !== undefined,
         arktypeFrontendRef !== undefined,
         effectFrontendRef !== undefined,
+        yupFrontendRef !== undefined,
       )
     : { calls: [], arkErrorChecks: [] };
   const autoCalls = autoDiscovery.calls;
@@ -1822,17 +1963,26 @@ export async function transformSource(
             ? valibotFrontendRef
             : call.style === "arktype"
               ? arktypeFrontendRef
-              : effectFrontendRef;
+              : call.style === "effect"
+                ? effectFrontendRef
+                : yupFrontendRef;
       if (!frontend || !frontend.match(evalRes.value)) {
         // Not an actual schema of this library (e.g. a non-schema helper with a .parse() method)
         continue;
       }
 
-      const resultStyle: ParserResultStyle = call.style;
+      const resultStyle: ParserResultStyle =
+        call.style === "yup" ? "turboschema" : call.style;
+      const isYupCast = call.style === "yup" && call.method === "cast";
       let compiledCode: string;
       try {
-        const ir =
-          call.style === "arktype" && call.method === "is" && frontend.extractAllows
+        const ir = isYupCast
+          ? frontend.extractCast
+            ? frontend.extractCast(evalRes.value)
+            : (() => {
+                throw new TurboSchemaCompileError("$", "frontend does not support cast extraction");
+              })()
+          : call.style === "arktype" && call.method === "is" && frontend.extractAllows
             ? frontend.extractAllows(evalRes.value)
             : frontend.extract(evalRes.value, call.extractOptions);
         const runtimeSpecifier = options.runtimeSpecifier ?? "@turboschema/runtime";
@@ -1852,8 +2002,9 @@ export async function transformSource(
       }
 
       for (const name of slice.usedTopLevelNames) candidatePruneNames.add(name);
-      const keyPrefix =
-        call.style === "arktype" && call.method === "is"
+      const keyPrefix = isYupCast
+        ? "yup-cast"
+        : call.style === "arktype" && call.method === "is"
           ? "arktype-allows"
           : `${call.style}-parser`;
       const localVar = registerCompiledModule(keyPrefix, compiledCode);
@@ -1873,6 +2024,14 @@ export async function transformSource(
         const end = call.callNode.getEnd();
         excludedSpans.push({ start, end });
         edits.push({ start, end, replacement: `${localVar}.${call.method}` });
+      } else if (call.style === "yup") {
+        // Replace `Schema.validateSync` / `Schema.cast` -> `__turboschema_0.parse`,
+        // `Schema.isValidSync` -> `__turboschema_0.is`, keeping `(input)` untouched
+        const compiledMethod = call.method === "isValidSync" ? "is" : "parse";
+        const start = call.callNode.expression.getStart(sf);
+        const end = call.callNode.expression.getEnd();
+        excludedSpans.push({ start, end });
+        edits.push({ start, end, replacement: `${localVar}.${compiledMethod}` });
       } else if (call.inputNode) {
         // Replace `v.parse(Schema, ` -> `__turboschema_0.parse(`, keeping `input)` untouched
         const start = call.callNode.getStart(sf);
@@ -1965,12 +2124,14 @@ export async function transformSource(
     for (const d of autoImports.effectImportDecls) prunableImportDecls.add(d);
     for (const d of autoImports.zodImportDecls) prunableImportDecls.add(d);
     for (const d of autoImports.arktypeImportDecls) prunableImportDecls.add(d);
+    for (const d of autoImports.yupImportDecls) prunableImportDecls.add(d);
     for (const d of autoImports.externalImportDecls) prunableImportDecls.add(d);
   }
   const pureSchemaRoots = new Set<string>([
     ...schemaBindings,
     ...localZodSchemas,
     ...localArkTypeSchemas,
+    ...localYupSchemas,
   ]);
   const extraExecNames = autoImports
     ? new Set<string>(autoImports.valibotNamedFns.keys())

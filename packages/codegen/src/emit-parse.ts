@@ -189,7 +189,9 @@ function mayAcceptUndefined(
     case "bigint":
     case "boolean":
     case "date":
-      return n.coerce;
+      return n.coerce && (n.kind === "bigint" || n.coerceMode !== "yup");
+    case "exclude":
+      return !n.values.includes(undefined) && mayAcceptUndefined(nodes, n.inner, visited);
     case "literal":
       return n.values.includes(undefined);
     case "readonly":
@@ -427,9 +429,16 @@ class ParseEmitter {
             }
             case "regex": {
               const reName = this.addRegex(c.pattern);
-              lines.push(`${indent}if (!${reName}.test(${vVar})) ${this.failStmt(jsString(`invalid ${c.format}`), propSegExpr)}`);
+              if (c.allowEmpty) {
+                lines.push(`${indent}if (${vVar} !== "" && !${reName}.test(${vVar})) ${this.failStmt(jsString(`invalid ${c.format}`), propSegExpr)}`);
+              } else {
+                lines.push(`${indent}if (!${reName}.test(${vVar})) ${this.failStmt(jsString(`invalid ${c.format}`), propSegExpr)}`);
+              }
               break;
             }
+            case "is_normalized":
+              lines.push(`${indent}if (${vVar} !== ${vVar}.${c.op}()) ${this.failStmt(jsString(`string not ${c.op}`), propSegExpr)}`);
+              break;
             case "jwt": {
               this.runtimeImports.add("_checkJwt");
               const alg = c.alg !== undefined ? jsString(c.alg) : "undefined";
@@ -645,9 +654,16 @@ class ParseEmitter {
         }
         case "regex": {
           const reName = this.addRegex(c.pattern);
-          lines.push(`  if (!${reName}.test(v)) return _fail(${jsString(`invalid ${c.format}`)});`);
+          if (c.allowEmpty) {
+            lines.push(`  if (v !== "" && !${reName}.test(v)) return _fail(${jsString(`invalid ${c.format}`)});`);
+          } else {
+            lines.push(`  if (!${reName}.test(v)) return _fail(${jsString(`invalid ${c.format}`)});`);
+          }
           break;
         }
+        case "is_normalized":
+          lines.push(`  if (v !== v.${c.op}()) return _fail(${jsString(`string not ${c.op}`)});`);
+          break;
         case "url": {
           if (c.preserveRaw) {
             this.runtimeImports.add("_checkUrlRaw");
@@ -891,6 +907,8 @@ class ParseEmitter {
       ? `  if ((typeof v !== "object" || v === null) && typeof v !== "function") return _fail("expected object");`
       : node.acceptsArray
         ? `  if (typeof v !== "object" || v === null) return _fail("expected object");`
+        : node.plainObjectOnly
+          ? `  if (Object.prototype.toString.call(v) !== "[object Object]") return _fail("expected object");`
         : `  if (typeof v !== "object" || v === null || Array.isArray(v)) return _fail("expected object");`;
     const lines: string[] = [objGuard];
 
@@ -908,8 +926,12 @@ class ParseEmitter {
       : node.properties.filter((p) => p.key !== "__proto__");
     const assignProp = (objVar: string, key: string, valExpr: string): string => {
       if (node.ownExtraKeys && key === "__proto__") return "";
+      if (node.omitUndefinedProps) {
+        return `if (${valExpr} !== undefined) { ${jsPropAssign(objVar, key, valExpr)} }`;
+      }
       return jsPropAssign(objVar, key, valExpr);
     };
+    const assignOut = (key: string, valExpr: string): string => assignProp("_o", key, valExpr);
     const propMeta = activeProps.map((prop) => {
       const optin = this.ir.optin[prop.schema];
       const optout = this.ir.optout[prop.schema];
@@ -1024,7 +1046,7 @@ class ParseEmitter {
         lines.push(`    if (${fVar} !== undefined) {`);
         lines.push(...optInlineLines.map((l) => `  ${l}`));
         lines.push(`    }`);
-        if (needsOutputObj) lines.push(`    ${jsPropAssign("_o", prop.key, fVar)}`);
+        if (needsOutputObj) lines.push(`    ${assignOut(prop.key, fVar)}`);
         lines.push(`  }`);
         continue;
       }
@@ -1037,7 +1059,10 @@ class ParseEmitter {
         if (needsSubValTracking) lines.push(`  if (${fVar} !== _i${idx}) _ch = true;`);
         if (trackPresentCount) lines.push(`  _kn++;`);
         if (checkNonEnumProps) lines.push(`  if (!Object.prototype.propertyIsEnumerable.call(v, ${keyLit})) _inh = true;`);
-        if (needsOutputObj) lines.push(`  ${jsPropAssign("_o", prop.key, fVar)}`);
+        if (needsOutputObj) {
+          const stmt = assignOut(prop.key, fVar);
+          if (stmt) lines.push(`  ${stmt}`);
+        }
         continue;
       }
 
@@ -1177,7 +1202,13 @@ class ParseEmitter {
         if (needsSubValTracking) lines.push(`    if (_r !== undefined || _p) { ${fVar} = _r; ${pVar} = true; if (!_p || _r !== _iv) _ch = true; }`);
         if (needsOutputObj) {
           const stmt = assignProp("_o", prop.key, "_r");
-          if (stmt) lines.push(`    if (_r !== undefined || _p) { ${stmt} }`);
+          if (stmt) {
+            lines.push(
+              node.omitUndefinedProps
+                ? `    if (_r !== undefined) { ${jsPropAssign("_o", prop.key, "_r")} }`
+                : `    if (_r !== undefined || _p) { ${stmt} }`,
+            );
+          }
         }
         lines.push(`  }`);
       }
@@ -1340,7 +1371,12 @@ class ParseEmitter {
     switch (node.kind) {
       case "string":
         if (node.coerce) {
-          lines.push(`  try { v = String(v); } catch { return _fail("expected string"); }`);
+          if (node.coerceMode === "yup") {
+            this.runtimeImports.add("_yupCoerceString");
+            lines.push(`  v = _yupCoerceString(v);`);
+          } else {
+            lines.push(`  try { v = String(v); } catch { return _fail("expected string"); }`);
+          }
         }
         lines.push(`  if (typeof v !== "string") return _fail("expected string");`);
         lines.push(...this.emitStringChecks(node.checks, node.lengthUnit === "utf16"));
@@ -1349,7 +1385,12 @@ class ParseEmitter {
 
       case "number":
         if (node.coerce) {
-          lines.push(`  try { v = Number(v); } catch { return _fail("expected number"); }`);
+          if (node.coerceMode === "yup") {
+            this.runtimeImports.add("_yupCoerceNumber");
+            lines.push(`  v = _yupCoerceNumber(v);`);
+          } else {
+            lines.push(`  try { v = Number(v); } catch { return _fail("expected number"); }`);
+          }
         }
         if (isIntegerNumberFormat(node.checks)) {
           lines.push(`  if (typeof v !== "number") return _fail("expected finite number");`);
@@ -1375,7 +1416,12 @@ class ParseEmitter {
 
       case "boolean":
         if (node.coerce) {
-          lines.push(`  v = Boolean(v);`);
+          if (node.coerceMode === "yup") {
+            this.runtimeImports.add("_yupCoerceBoolean");
+            lines.push(`  v = _yupCoerceBoolean(v);`);
+          } else {
+            lines.push(`  v = Boolean(v);`);
+          }
         }
         lines.push(`  if (typeof v !== "boolean") return _fail("expected boolean");`);
         lines.push(`  return v;`);
@@ -1383,7 +1429,12 @@ class ParseEmitter {
 
       case "date":
         if (node.coerce) {
-          lines.push(`  try { v = new Date(v); } catch { return _fail("expected date"); }`);
+          if (node.coerceMode === "yup") {
+            this.runtimeImports.add("_yupCoerceDate");
+            lines.push(`  v = _yupCoerceDate(v);`);
+          } else {
+            lines.push(`  try { v = new Date(v); } catch { return _fail("expected date"); }`);
+          }
         }
         if (node.allowInvalid) {
           lines.push(`  if (!(v instanceof Date)) return _fail("expected Date");`);
@@ -1543,21 +1594,25 @@ class ParseEmitter {
         }
 
         let optinStart = node.items.length;
-        for (let i = node.items.length - 1; i >= 0; i--) {
-          const itemId = node.items[i];
-          if (itemId !== undefined && this.ir.optin[itemId] !== undefined) {
-            optinStart = i;
-          } else {
-            break;
+        if (!node.exactLength) {
+          for (let i = node.items.length - 1; i >= 0; i--) {
+            const itemId = node.items[i];
+            if (itemId !== undefined && this.ir.optin[itemId] !== undefined) {
+              optinStart = i;
+            } else {
+              break;
+            }
           }
         }
         let optoutStart = node.items.length;
-        for (let i = node.items.length - 1; i >= 0; i--) {
-          const itemId = node.items[i];
-          if (itemId !== undefined && this.ir.optout[itemId] === "optional") {
-            optoutStart = i;
-          } else {
-            break;
+        if (!node.exactLength) {
+          for (let i = node.items.length - 1; i >= 0; i--) {
+            const itemId = node.items[i];
+            if (itemId !== undefined && this.ir.optout[itemId] === "optional") {
+              optoutStart = i;
+            } else {
+              break;
+            }
           }
         }
 
@@ -1967,6 +2022,28 @@ class ParseEmitter {
         lines.push(`  const _r = ${this.callFn(node.inner)}(v);`);
         lines.push(`  return _r === _ERR ? ${jsConstExpr(node.value)} : _r;`);
         break;
+
+      case "exclude": {
+        lines.push(`  const _r = ${this.callFn(node.inner)}(v);`);
+        lines.push(`  if (_r === _ERR) return _ERR;`);
+        if (node.values.length > 0) {
+          if (node.values.length <= 6) {
+            const cond = node.values
+              .map((val) =>
+                typeof val === "number" && Number.isNaN(val)
+                  ? `(typeof _r === "number" && Number.isNaN(_r))`
+                  : `_r === ${jsPrimitive(val)}`,
+              )
+              .join(" || ");
+            lines.push(`  if (${cond}) return _fail("disallowed value");`);
+          } else {
+            const setName = this.addValueSet(node.values);
+            lines.push(`  if (${setName}.has(_r)) return _fail("disallowed value");`);
+          }
+        }
+        lines.push(`  return _r;`);
+        break;
+      }
 
       case "union": {
         if (node.discriminator) {

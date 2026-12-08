@@ -18,7 +18,8 @@ export type StringCheckIR =
   | { readonly kind: "min_length"; readonly min: number }
   | { readonly kind: "max_length"; readonly max: number }
   | { readonly kind: "length_equals"; readonly length: number }
-  | { readonly kind: "regex"; readonly pattern: RegexSpec; readonly format: string }
+  | { readonly kind: "regex"; readonly pattern: RegexSpec; readonly format: string; readonly allowEmpty?: boolean }
+  | { readonly kind: "is_normalized"; readonly op: "trim" | "toLowerCase" | "toUpperCase" }
   | { readonly kind: "starts_with"; readonly prefix: string }
   | { readonly kind: "ends_with"; readonly suffix: string }
   | { readonly kind: "includes"; readonly needle: string; readonly position: number | undefined }
@@ -117,28 +118,35 @@ export type ConstExprIR =
   | { readonly kind: "array"; readonly items: ReadonlyArray<ConstExprIR> }
   | { readonly kind: "object"; readonly entries: ReadonlyArray<readonly [string, ConstExprIR]> };
 
+export type CoerceModeIR = "zod" | "yup";
+
 export type IRNode =
   | {
       readonly kind: "string";
       readonly coerce: boolean;
+      /** Coercion semantics when coerce is true (default: "zod"). */
+      readonly coerceMode?: CoerceModeIR;
       readonly checks: ReadonlyArray<StringCheckIR>;
-      /** Unit for min/max/length checks (default: "codepoint" for Zod v4; "utf16" for Valibot). */
+      /** Unit for min/max/length checks (default: "codepoint" for Zod v4; "utf16" for Valibot/Yup). */
       readonly lengthUnit?: "codepoint" | "utf16";
     }
   | {
       readonly kind: "number";
       readonly coerce: boolean;
+      /** Coercion semantics when coerce is true (default: "zod"). */
+      readonly coerceMode?: CoerceModeIR;
       readonly checks: ReadonlyArray<NumberCheckIR>;
-      /** When true, ±Infinity are accepted (Valibot v.number() / Effect Schema.Number semantics). */
+      /** When true, ±Infinity are accepted (Valibot / Effect / Yup semantics). */
       readonly allowInfinity?: boolean;
       /** When true, NaN is also accepted on the base type check (Effect Schema.Number semantics). */
       readonly allowNaN?: boolean;
     }
   | { readonly kind: "bigint"; readonly coerce: boolean; readonly checks: ReadonlyArray<BigIntCheckIR> }
-  | { readonly kind: "boolean"; readonly coerce: boolean }
+  | { readonly kind: "boolean"; readonly coerce: boolean; readonly coerceMode?: CoerceModeIR }
   | {
       readonly kind: "date";
       readonly coerce: boolean;
+      readonly coerceMode?: CoerceModeIR;
       readonly checks: ReadonlyArray<DateCheckIR>;
       /** When true, Invalid Date passes the base instanceof check (Effect Schema.DateFromSelf semantics). */
       readonly allowInvalid?: boolean;
@@ -168,6 +176,10 @@ export type IRNode =
       readonly optionalOwnKeysOnly?: boolean;
       /** When true, required keys whose schema accepts undefined do not reject missing keys (Effect non-exact TypeLiteral semantics). */
       readonly allowMissingUndefinedRequired?: boolean;
+      /** When true, only `[object Object]` values pass the object guard (Yup yup.object() semantics). */
+      readonly plainObjectOnly?: boolean;
+      /** When true, declared properties whose output is `undefined` are omitted (Yup non-strict object cast). */
+      readonly omitUndefinedProps?: boolean;
     }
   | { readonly kind: "array"; readonly element: NodeId; readonly checks: ReadonlyArray<LengthCheckIR> }
   | {
@@ -177,6 +189,8 @@ export type IRNode =
       /** When true, strips extra items and never truncates missing trailing slots (Valibot v.tuple()). */
       readonly stripExtra?: boolean;
       readonly checks?: ReadonlyArray<LengthCheckIR>;
+      /** When true, input length must equal items.length even for optional trailing items (Yup tuple semantics). */
+      readonly exactLength?: boolean;
     }
   | {
       readonly kind: "record";
@@ -250,6 +264,7 @@ export type IRNode =
       /** When true, inherits object optionality verbatim from inner without promoting to optional (Valibot v.fallback(schema, undefined)). */
       readonly inheritOptionality?: boolean;
     }
+  | { readonly kind: "exclude"; readonly inner: NodeId; readonly values: ReadonlyArray<PrimitiveLiteral> }
   | {
       readonly kind: "union";
       readonly options: ReadonlyArray<NodeId>;
@@ -558,6 +573,12 @@ export function computeOptionality(nodes: ReadonlyArray<IRNode>): {
           nextIn = optin[n.inner];
           nextOut = optout[n.inner];
           break;
+        case "exclude": {
+          const rejectsUndef = n.values.includes(undefined);
+          nextIn = rejectsUndef ? undefined : optin[n.inner];
+          nextOut = rejectsUndef ? undefined : optout[n.inner];
+          break;
+        }
         case "pipe":
           nextIn = optin[n.in];
           nextOut = optout[n.out];
@@ -620,18 +641,18 @@ export function computeMutates(
         if (n.coerce) mutates[i] = true;
         break;
       case "object":
-        if (n.mode.kind === "strip" || n.properties.some((p) => p.key === "__proto__")) {
+        if (
+          n.mode.kind === "strip" ||
+          n.omitUndefinedProps === true ||
+          n.properties.some((p) => p.key === "__proto__")
+        ) {
           mutates[i] = true;
         }
         break;
       case "tuple": {
-        if (n.stripExtra) {
+        const lastItem = n.items[n.items.length - 1];
+        if (n.stripExtra || (!n.exactLength && lastItem !== undefined && optin[lastItem] !== undefined)) {
           mutates[i] = true;
-        } else {
-          const lastItem = n.items[n.items.length - 1];
-          if (lastItem !== undefined && optin[lastItem] !== undefined) {
-            mutates[i] = true;
-          }
         }
         break;
       }
@@ -686,6 +707,7 @@ export function computeMutates(
         case "optional":
         case "nullable":
         case "nonoptional":
+        case "exclude":
           m = mutates[n.inner] === true;
           break;
         case "union":

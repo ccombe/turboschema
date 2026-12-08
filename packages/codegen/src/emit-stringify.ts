@@ -65,6 +65,8 @@ function canOmitInObject(
     case "prefault":
     case "nonoptional":
       return canOmitInObject(nodes, n.inner, visited);
+    case "exclude":
+      return !n.values.includes(undefined) && canOmitInObject(nodes, n.inner, visited);
     case "default":
     case "catch":
       return (
@@ -186,6 +188,7 @@ function isConstCompatibleWithNode(
     case "nonoptional":
     case "readonly":
     case "prefault":
+    case "exclude":
       return isConstCompatibleWithNode(nodes, expr, n.inner, visited);
     case "default":
     case "catch":
@@ -329,6 +332,7 @@ export function emitStringifierModule(ir: CompiledIR, options: EmitStringifyOpti
       case "nonoptional":
       case "readonly":
       case "prefault":
+      case "exclude":
         lines.push(`  return ${emitInlineExpr(ir.nodes, node.inner, "v", markStr, markCalled)};`);
         break;
       case "default":
@@ -438,7 +442,8 @@ export function emitStringifierModule(ir: CompiledIR, options: EmitStringifyOpti
           lines.push(`  return "[]";`);
           break;
         }
-        const canShorten = node.items.some((itemId) => ir.optin[itemId] !== undefined);
+        const canShorten =
+          !node.exactLength && node.items.some((itemId) => ir.optin[itemId] !== undefined);
         if (node.rest === null && !canShorten) {
           const parts = node.items.map((itemId, i) =>
             emitArrayElementExpr(ir.nodes, itemId, `v[${i}]`, markStr, markCalled),

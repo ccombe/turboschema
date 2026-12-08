@@ -100,6 +100,15 @@
       ],
       "@turboschema/effect/extractor": [
         "./packages/effect/src/extract.ts"
+      ],
+      "@turboschema/yup": [
+        "./packages/yup/src/index.ts"
+      ],
+      "@turboschema/yup/runtime": [
+        "./packages/yup/src/runtime.ts"
+      ],
+      "@turboschema/yup/extractor": [
+        "./packages/yup/src/extract.ts"
       ]
     }
   },

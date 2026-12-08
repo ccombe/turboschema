@@ -89,6 +89,7 @@ export const ZodOptError = TurboSchemaError;
 export const ValibotOptError = TurboSchemaError;
 export const ArkTypeOptError = TurboSchemaError;
 export const EffectOptError = TurboSchemaError;
+export const YupOptError = TurboSchemaError;
 
 function parsePathSegments(path: string): Array<string | number> {
   if (path === "$" || path === "") return [];
@@ -467,4 +468,112 @@ export function _mergeValues(a: unknown, b: unknown, allowNaN = false): unknown 
     return out;
   }
   return _ERR;
+}
+
+const YUP_BOOL_TRUE_RE = /^(true|1)$/i;
+const YUP_BOOL_FALSE_RE = /^(false|0)$/i;
+const YUP_ISO_DATE_RE =
+  /^(\d{4}|[+-]\d{6})(?:-?(\d{2})(?:-?(\d{2}))?)?(?:[ T]?(\d{2}):?(\d{2})(?::?(\d{2})(?:[,.](\d{1,}))?)?(?:(Z)|([+-])(\d{2})(?::?(\d{2}))?)?)?$/;
+
+/**
+ * Matches Yup v1 StringSchema's built-in non-strict cast transform.
+ */
+export function _yupCoerceString(v: unknown): unknown {
+  if (typeof v === "string") return v;
+  if (v instanceof String) return v.valueOf();
+  if (v == null || Array.isArray(v)) return v;
+  try {
+    const obj = typeof v === "object" ? v : Object(v);
+    const toStr: unknown = Reflect.get(obj, "toString");
+    if (typeof toStr !== "function") return v;
+    const str: unknown = Reflect.apply(toStr, v, []);
+    if (str === "[object Object]") return v;
+    return str;
+  } catch {
+    return v;
+  }
+}
+
+/**
+ * Matches Yup v1 NumberSchema's built-in non-strict cast transform.
+ */
+export function _yupCoerceNumber(v: unknown): unknown {
+  if (typeof v === "number") return v;
+  if (v instanceof Number) return v.valueOf();
+  if (v === null || v === undefined) return v;
+  if (typeof v === "string") {
+    const stripped = v.replace(/\s/g, "");
+    if (stripped === "") return Number.NaN;
+    return +stripped;
+  }
+  if (typeof v === "symbol") return Number.NaN;
+  try {
+    return Number.parseFloat(String(v));
+  } catch {
+    return Number.NaN;
+  }
+}
+
+/**
+ * Matches Yup v1 BooleanSchema's built-in non-strict cast transform.
+ */
+export function _yupCoerceBoolean(v: unknown): unknown {
+  if (typeof v === "boolean") return v;
+  if (v instanceof Boolean) return v.valueOf();
+  if (v === null || v === undefined) return v;
+  let str: string;
+  try {
+    str = String(v);
+  } catch {
+    return v;
+  }
+  if (YUP_BOOL_TRUE_RE.test(str)) return true;
+  if (YUP_BOOL_FALSE_RE.test(str)) return false;
+  return v;
+}
+
+function parseYupIsoDate(str: string): number {
+  const m = YUP_ISO_DATE_RE.exec(str);
+  if (!m) return Date.parse(str);
+  const year = Number(m[1]) || 0;
+  const month = (Number(m[2]) || 1) - 1;
+  const day = Number(m[3]) || 1;
+  const hour = Number(m[4]) || 0;
+  const minute = Number(m[5]) || 0;
+  const second = Number(m[6]) || 0;
+  const msStr = m[7];
+  const ms = msStr ? Number(msStr.substring(0, 3)) || 0 : 0;
+  const z = m[8];
+  const sign = m[9];
+  if (!z && !sign) {
+    return new Date(year, month, day, hour, minute, second, ms).valueOf();
+  }
+  let totalMinutesOffset = 0;
+  if (z !== "Z" && sign) {
+    const hourOffset = Number(m[10]) || 0;
+    const minuteOffset = Number(m[11]) || 0;
+    totalMinutesOffset = hourOffset * 60 + minuteOffset;
+    if (sign === "+") totalMinutesOffset = -totalMinutesOffset;
+  }
+  return Date.UTC(year, month, day, hour, minute + totalMinutesOffset, second, ms);
+}
+
+/**
+ * Matches Yup v1 DateSchema's built-in non-strict cast transform.
+ */
+export function _yupCoerceDate(v: unknown): unknown {
+  if (v === null || v === undefined) return v;
+  if (v instanceof Date && !Number.isNaN(v.getTime())) return v;
+  let str: string;
+  if (typeof v === "string") {
+    str = v;
+  } else {
+    try {
+      str = String(v);
+    } catch {
+      return v;
+    }
+  }
+  const ms = parseYupIsoDate(str);
+  return Number.isNaN(ms) ? v : new Date(ms);
 }
