@@ -1032,7 +1032,7 @@ export const runShadowed = (Schema: { decodeUnknownSync(s: string): string }) =>
       // Default fallback: compiles Fast, preserves Custom, runtime overrideOptions, and shadowed param
       const res = await transformSource(source, entry, { runtimeSpecifier: RUNTIME_ENTRY });
       expect(res).not.toBeNull();
-      expect(res?.virtualModules.length).toBe(1);
+      expect(res?.virtualModules.filter((m) => !m.id.includes("/sub-")).length).toBe(1);
       expect(res?.code).toContain("export const runFast = __turboschema_0.parse;");
       expect(res?.code).toContain("export const runCustom = Schema.decodeUnknownSync(Custom);");
       expect(res?.code).toContain('Schema.decodeUnknownSync(Fast)(x, { errors: "all" })');

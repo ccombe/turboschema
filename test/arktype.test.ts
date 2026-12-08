@@ -774,7 +774,7 @@ export function runShadowed(Fast: (s: string) => string, s: string) {
         runtimeSpecifier: RUNTIME_ENTRY,
       });
       expect(transformed).not.toBeNull();
-      expect(transformed?.virtualModules.length).toBe(1);
+      expect(transformed?.virtualModules.filter((m) => !m.id.includes("/sub-")).length).toBe(1);
       expect(transformed?.code).toContain("__turboschema_0.apply(x)");
       expect(transformed?.code).toContain("Custom(x)");
       expect(transformed?.code).toContain("Fast(s)");

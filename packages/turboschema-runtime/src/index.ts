@@ -198,6 +198,431 @@ export function _prop(segment: string): typeof _ERR {
 }
 
 /**
+ * Single-call leaf failure with property path segment (replaces _fail(m); return _prop(s)).
+ */
+export function _fp(message: string, segment: string): typeof _ERR {
+  _errPath = segment;
+  _errMsg = message;
+  return _ERR;
+}
+
+/** Compact shared string type + length validator (used by optimize: "size"). */
+export function _vStr(v: unknown, min = -1, max = -1, utf16 = false): unknown {
+  if (typeof v !== "string") return _fail("expected string");
+  if (min >= 0) {
+    if (utf16 || min <= 1) {
+      if (v.length < min) return _fail("string length < " + min);
+    } else if (v.length < min || (v.length < min * 2 && _codePointLength(v) < min)) {
+      return _fail("string length < " + min);
+    }
+  }
+  if (max >= 0) {
+    if (utf16) {
+      if (v.length > max) return _fail("string length > " + max);
+    } else if (v.length > max && _codePointLength(v) > max) {
+      return _fail("string length > " + max);
+    }
+  }
+  return v;
+}
+
+/** Compact shared number validator (used by optimize: "size"). Flags: 1=allowInf, 2=int, 4=safeInt, 8=minExcl, 16=maxExcl. */
+export function _vNum(
+  v: unknown,
+  min: number | null = null,
+  max: number | null = null,
+  flags = 0,
+): unknown {
+  if (typeof v !== "number" || Number.isNaN(v)) return _fail("expected number");
+  if ((flags & 1) === 0 && !Number.isFinite(v)) return _fail("expected finite number");
+  if ((flags & 2) !== 0 && !Number.isInteger(v)) return _fail("expected integer");
+  if ((flags & 4) !== 0 && !Number.isSafeInteger(v)) return _fail("expected safe integer");
+  if (min !== null && ((flags & 8) !== 0 ? v <= min : v < min)) return _fail("number too small");
+  if (max !== null && ((flags & 16) !== 0 ? v >= max : v > max)) return _fail("number too large");
+  return v;
+}
+
+/** Compact shared boolean validator (used by optimize: "size"). */
+export function _vBool(v: unknown): unknown {
+  return typeof v === "boolean" ? v : _fail("expected boolean");
+}
+
+/** Compact shared enum validator (used by optimize: "size"). */
+export function _vEnum(v: unknown, vals: ReadonlyArray<unknown>): unknown {
+  return vals.includes(v) ? v : _fail("invalid enum value");
+}
+
+/** Compact shared zero-copy array validator (used by optimize: "size"). */
+export function _vArr(v: unknown, elemFn: (x: unknown) => unknown, min = -1, max = -1): unknown {
+  if (!Array.isArray(v)) return _fail("expected array");
+  const len = v.length;
+  if (min >= 0 && len < min) return _fail("array length < " + min);
+  if (max >= 0 && len > max) return _fail("array length > " + max);
+  let out: unknown[] | null = null;
+  for (let i = 0; i < len; i++) {
+    const iv = v[i];
+    const r = elemFn(iv);
+    if (r === _ERR) return _prop("[" + i + "]");
+    if (out !== null) {
+      out[i] = r;
+    } else if (r !== iv || !(i in v)) {
+      out = v.slice(0, i);
+      out[i] = r;
+    }
+  }
+  return out ?? v;
+}
+
+export type StrictFieldSpec = readonly [key: string, fn: (v: unknown) => unknown, opt?: 0 | 1 | 2 | 3];
+
+/**
+ * Compact zero-copy strictObject validator (used by optimize: "size").
+ * Preserves exact Spock soundness: rejects extra enumerable keys, clones lazily on
+ * child mutation, defaulted missing keys, non-plain prototype, or non-enumerable own keys,
+ * and returns v zero-copy on normal unchanged plain objects.
+ * Field opt flags: 0/undefined = required (rejects undefined), 1 = optional,
+ *                  2 = required (may accept undefined), 3 = defaulted (required out).
+ * Object flags: 1 = acceptsArray, 2 = skipProtoOnClone.
+ */
+export function _strictObj(
+  v: unknown,
+  fields: ReadonlyArray<StrictFieldSpec>,
+  flags = 0,
+): unknown {
+  if (typeof v !== "object" || v === null || ((flags & 1) === 0 && Array.isArray(v))) {
+    return _fail("expected object");
+  }
+  let kn = 0;
+  let vals: Map<string, unknown> | null = null;
+  const len = fields.length;
+  for (let i = 0; i < len; i++) {
+    const f = fields[i];
+    if (!f) continue;
+    const k = f[0];
+    const fn = f[1];
+    const opt = f[2];
+    if (opt === 1) {
+      if (k in v) {
+        kn++;
+        const iv: unknown = Reflect.get(v, k);
+        if (iv !== undefined) {
+          const r = fn(iv);
+          if (r === _ERR) return _prop("." + k);
+          if (r !== iv) {
+            if (vals === null) vals = new Map();
+            vals.set(k, r);
+          }
+        }
+      }
+    } else if (opt === 3) {
+      if (k in v) {
+        kn++;
+        const iv: unknown = Reflect.get(v, k);
+        const r = fn(iv);
+        if (r === _ERR) return _prop("." + k);
+        if (r !== iv) {
+          if (vals === null) vals = new Map();
+          vals.set(k, r);
+        }
+      } else {
+        const r = fn(undefined);
+        if (r === _ERR) return _prop("." + k);
+        if (vals === null) vals = new Map();
+        vals.set(k, r);
+      }
+    } else {
+      if (opt === 2 && !(k in v)) return _fp("missing required key", "." + k);
+      kn++;
+      const iv: unknown = Reflect.get(v, k);
+      const r = fn(iv);
+      if (r === _ERR) return _prop("." + k);
+      if (r !== iv) {
+        if (vals === null) vals = new Map();
+        vals.set(k, r);
+      }
+    }
+  }
+  let kc = 0;
+  for (const k in v) {
+    let found = false;
+    for (let i = 0; i < len; i++) {
+      const f = fields[i];
+      if (f && f[0] === k) {
+        found = true;
+        break;
+      }
+    }
+    if (!found) return _fail("unrecognized keys");
+    kc++;
+  }
+  const pr: unknown = Object.getPrototypeOf(v);
+  if (vals === null && (pr === Object.prototype || pr === null) && kc === kn) return v;
+  const out: Record<string, unknown> = {};
+  const skipProto = (flags & 2) !== 0;
+  for (let i = 0; i < len; i++) {
+    const f = fields[i];
+    if (!f) continue;
+    const k = f[0];
+    if (skipProto && k === "__proto__") continue;
+    if (vals !== null && vals.has(k)) {
+      out[k] = vals.get(k);
+    } else if (k in v) {
+      out[k] = Reflect.get(v, k);
+    }
+  }
+  return out;
+}
+
+/**
+ * Cold-path materializer for non-mutating strictObject when input has a non-plain
+ * prototype or non-enumerable own properties. Preserves own/inherited presence rules.
+ */
+export function _cloneOwn(
+  v: Record<string, unknown>,
+  keys: Iterable<string>,
+  ownOnly = false,
+  skipProto = false,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const k of keys) {
+    if (skipProto && k === "__proto__") continue;
+    if (ownOnly ? Object.hasOwn(v, k) : k in v) {
+      if (k === "__proto__") {
+        Object.defineProperty(out, k, {
+          value: v[k],
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+      } else {
+        out[k] = v[k];
+      }
+    }
+  }
+  return out;
+}
+
+type RawFn = (v: unknown) => unknown;
+
+/** Shared tree-shakeable parser module wrapper factories (used in balanced/size modes). */
+export function _wrapParser(fn: RawFn) {
+  return {
+    parse(v: unknown) {
+      const r = fn(v);
+      if (r === _ERR) throw new TurboSchemaError("$" + _errPath, _errMsg);
+      return r;
+    },
+    safeParse(v: unknown) {
+      const r = fn(v);
+      return r === _ERR
+        ? { ok: false as const, path: "$" + _errPath, message: _errMsg }
+        : { ok: true as const, value: r };
+    },
+    is(v: unknown): boolean {
+      return fn(v) !== _ERR;
+    },
+  };
+}
+
+export function _wrapZod(fn: RawFn) {
+  return {
+    parse(v: unknown) {
+      const r = fn(v);
+      if (r === _ERR) throw new TurboSchemaError("$" + _errPath, _errMsg);
+      return r;
+    },
+    safeParse(v: unknown) {
+      const r = fn(v);
+      return r === _ERR
+        ? { success: false as const, error: _safeError("$" + _errPath, _errMsg) }
+        : { success: true as const, data: r };
+    },
+    is(v: unknown): boolean {
+      return fn(v) !== _ERR;
+    },
+  };
+}
+
+export function _wrapValibot(fn: RawFn) {
+  return {
+    parse(v: unknown) {
+      const r = fn(v);
+      if (r === _ERR) throw new TurboSchemaError("$" + _errPath, _errMsg);
+      return r;
+    },
+    safeParse(v: unknown) {
+      const r = fn(v);
+      return r === _ERR
+        ? { success: false as const, issues: [{ path: "$" + _errPath, message: _errMsg }] }
+        : { success: true as const, output: r };
+    },
+    is(v: unknown): boolean {
+      return fn(v) !== _ERR;
+    },
+  };
+}
+
+export function _wrapArktype(fn: RawFn) {
+  return {
+    parse(v: unknown) {
+      const r = fn(v);
+      if (r === _ERR) throw new TurboSchemaError("$" + _errPath, _errMsg);
+      return r;
+    },
+    apply(v: unknown) {
+      const r = fn(v);
+      return r === _ERR ? new ArkTypeErrors("$" + _errPath, _errMsg) : r;
+    },
+    safeParse(v: unknown) {
+      const r = fn(v);
+      return r === _ERR
+        ? { ok: false as const, path: "$" + _errPath, message: _errMsg }
+        : { ok: true as const, value: r };
+    },
+    is(v: unknown): boolean {
+      return fn(v) !== _ERR;
+    },
+  };
+}
+
+export function _wrapEffect(fn: RawFn) {
+  return {
+    parse(v: unknown) {
+      const r = fn(v);
+      if (r === _ERR) throw new TurboSchemaError("$" + _errPath, _errMsg);
+      return r;
+    },
+    safeParse(v: unknown) {
+      const r = fn(v);
+      return r === _ERR
+        ? { ok: false as const, path: "$" + _errPath, message: _errMsg }
+        : { ok: true as const, value: r };
+    },
+    is(v: unknown): boolean {
+      return fn(v) !== _ERR;
+    },
+    asserts(v: unknown): void {
+      if (fn(v) === _ERR) throw new TurboSchemaError("$" + _errPath, _errMsg);
+    },
+  };
+}
+
+export function _wrapTypia(fn: RawFn) {
+  return {
+    parse(v: unknown) {
+      const r = fn(v);
+      if (r === _ERR) throw new TurboSchemaError("$input" + _errPath, _errMsg);
+      return r;
+    },
+    safeParse(v: unknown) {
+      const r = fn(v);
+      return r === _ERR
+        ? {
+            success: false as const,
+            data: v,
+            errors: [{ path: "$input" + _errPath, expected: _errMsg, value: _valueAt(v, _errPath) }],
+          }
+        : { success: true as const, data: r };
+    },
+    is(v: unknown): boolean {
+      return fn(v) !== _ERR;
+    },
+  };
+}
+
+export function _wrapJson(fn: RawFn) {
+  return {
+    parse(json: string) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(json);
+      } catch (err) {
+        throw new TurboSchemaError(
+          "$",
+          err instanceof Error ? "invalid JSON: " + err.message : "invalid JSON",
+          { cause: err },
+        );
+      }
+      const r = fn(parsed);
+      if (r === _ERR) throw new TurboSchemaError("$" + _errPath, _errMsg);
+      return r;
+    },
+    safeParse(json: string) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(json);
+      } catch (err) {
+        return {
+          ok: false as const,
+          path: "$",
+          message: err instanceof Error ? "invalid JSON: " + err.message : "invalid JSON",
+        };
+      }
+      const r = fn(parsed);
+      return r === _ERR
+        ? { ok: false as const, path: "$" + _errPath, message: _errMsg }
+        : { ok: true as const, value: r };
+    },
+  };
+}
+
+export function _wrapJsonTypia(fn: RawFn) {
+  return {
+    parse(json: string) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(json);
+      } catch (err) {
+        throw new TurboSchemaError(
+          "$input",
+          err instanceof Error ? "invalid JSON: " + err.message : "invalid JSON",
+          { cause: err },
+        );
+      }
+      const r = fn(parsed);
+      if (r === _ERR) throw new TurboSchemaError("$input" + _errPath, _errMsg);
+      return r;
+    },
+    safeParse(json: string) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(json);
+      } catch (err) {
+        return {
+          success: false as const,
+          data: json,
+          errors: [
+            {
+              path: "$input",
+              expected: err instanceof Error ? "valid JSON: " + err.message : "valid JSON",
+              value: json,
+            },
+          ],
+        };
+      }
+      const r = fn(parsed);
+      return r === _ERR
+        ? {
+            success: false as const,
+            data: parsed,
+            errors: [{ path: "$input" + _errPath, expected: _errMsg, value: _valueAt(parsed, _errPath) }],
+          }
+        : { success: true as const, data: r };
+    },
+    isParse(json: string) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(json);
+      } catch {
+        return null;
+      }
+      const r = fn(parsed);
+      return r === _ERR ? null : r;
+    },
+  };
+}
+
+/**
  * Cold-path helper used by Typia-style validate() to recover the offending value at _errPath.
  * Never called on happy paths.
  */

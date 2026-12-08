@@ -271,7 +271,7 @@ export const runShadowed = (Fast: { parse(v: string): string }, s: string) => Fa
       // Default: compiles Fast, falls back to Zod for Custom, never touches shadowed parameter
       const res = await transformSource(source, entry, { runtimeSpecifier: RUNTIME_ENTRY });
       expect(res).not.toBeNull();
-      expect(res?.virtualModules.length).toBe(1);
+      expect(res?.virtualModules.filter((m) => !m.id.includes("/sub-")).length).toBe(1);
       expect(res?.code).toContain("__turboschema_0.parse(x)");
       expect(res?.code).toContain("Custom.parse(x)");
       expect(res?.code).toContain("Fast.parse(s)");
@@ -421,6 +421,158 @@ export function check(raw: unknown) {
         output: { step: "init", attempt: 0 },
       });
       expect(mod.check({ step: "init", extra: 1 }).success).toBe(false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("optimize presets ('size', 'balanced', 'speed') & LTO deduplication preserve exact parity & Spock invariants", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "ts-lto-opt-"));
+    try {
+      const entry = join(dir, "app.ts");
+      await writeFile(
+        entry,
+        `
+import * as v from "valibot";
+
+const Id = v.pipe(v.string(), v.uuid());
+const Role = v.picklist(["owner", "admin", "member", "viewer"]);
+const Tag = v.pipe(v.string(), v.minLength(1), v.maxLength(32));
+
+const A = v.strictObject({
+  id: Id,
+  role: Role,
+  tags: v.array(Tag),
+  note: v.optional(v.pipe(v.string(), v.minLength(1), v.maxLength(80))),
+  retries: v.optional(v.number(), 0),
+});
+const B = v.strictObject({
+  id: Id,
+  ownerId: Id,
+  role: Role,
+  tags: v.array(Tag),
+  active: v.boolean(),
+});
+const C = v.strictObject({
+  id: Id,
+  actorId: Id,
+  role: Role,
+  title: v.pipe(v.string(), v.minLength(1), v.maxLength(120)),
+  summary: v.optional(v.pipe(v.string(), v.minLength(1), v.maxLength(500))),
+  priority: v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(10)),
+  tags: v.array(Tag),
+});
+const D = v.strictObject({
+  id: Id,
+  targetId: Id,
+  role: Role,
+  region: v.pipe(v.string(), v.minLength(2), v.maxLength(16)),
+  quota: v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(10000)),
+  enabled: v.boolean(),
+});
+const E = v.strictObject({
+  id: Id,
+  orgId: Id,
+  role: Role,
+  label: v.pipe(v.string(), v.minLength(1), v.maxLength(64)),
+  labels: v.array(Tag),
+  count: v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(999)),
+});
+
+export const parseA = (x: unknown) => v.safeParse(A, x);
+export const parseB = (x: unknown) => v.safeParse(B, x);
+export const parseC = (x: unknown) => v.safeParse(C, x);
+export const parseD = (x: unknown) => v.safeParse(D, x);
+export const parseE = (x: unknown) => v.safeParse(E, x);
+`,
+        "utf8",
+      );
+
+      const sizes: Record<string, number> = {};
+      for (const opt of ["size", "balanced", "speed"] as const) {
+        const esb = await esbuild.build({
+          entryPoints: [entry],
+          bundle: true,
+          minify: true,
+          format: "esm",
+          platform: "neutral",
+          mainFields: ["module", "main"],
+          write: false,
+          alias: {
+            "turboschema/runtime": RUNTIME_ENTRY,
+            "@turboschema/runtime": RUNTIME_ENTRY,
+          },
+          plugins: [umbrellaEsbuild({ frontends: ["valibot"], optimize: opt })],
+        });
+        const code = esb.outputFiles[0]?.text ?? "";
+        sizes[opt] = code.length;
+        expect(code).not.toContain("ValiError");
+
+        const mod = await loadModule(code, dir, `app-${opt}.mjs`);
+        if (typeof mod.parseA !== "function" || typeof mod.parseB !== "function") {
+          throw new Error("missing exports");
+        }
+        const uuid = "550e8400-e29b-41d4-a716-446655440000";
+        const validA = { id: uuid, role: "admin", tags: ["prod"], retries: 2 };
+        const resA = mod.parseA(validA);
+        expect(resA).toEqual({ success: true, output: validA });
+
+        const validB = { id: uuid, ownerId: uuid, role: "admin", tags: ["prod"], active: true };
+        const resB = mod.parseB(validB);
+        expect(resB).toEqual({ success: true, output: validB });
+        // Zero-copy on pure non-mutating strictObject across all presets
+        expect(resB.output).toBe(validB);
+
+        // Missing defaulted field materializes without mutating caller input
+        const defInput = { id: uuid, role: "owner", tags: [] };
+        const defRes = mod.parseA(defInput);
+        expect(defRes).toEqual({
+          success: true,
+          output: { id: uuid, role: "owner", tags: [], retries: 0 },
+        });
+        expect(defRes.output).not.toBe(defInput);
+        expect("retries" in defInput).toBe(false);
+
+        // Spock soundness: non-enumerable own required key + extra enumerable key rejected
+        const nonEnumExtra: Record<string, unknown> = {
+          ownerId: uuid,
+          role: "member",
+          tags: ["a"],
+          active: true,
+          extra: 1,
+        };
+        Object.defineProperty(nonEnumExtra, "id", { value: uuid, enumerable: false });
+        expect(mod.parseB(nonEnumExtra).success).toBe(false);
+
+        // Spock soundness: non-plain prototype clones to plain object
+        const customProto = Object.assign(Object.create({ inherited: 1 }), {
+          id: uuid,
+          ownerId: uuid,
+          role: "viewer",
+          tags: [],
+          active: false,
+        });
+        expect(mod.parseB(customProto).success).toBe(false); // inherited enumerable key rejected
+
+        const cleanProto = Object.assign(Object.create(Object.defineProperty({}, "hidden", { value: 1, enumerable: false })), {
+          id: uuid,
+          ownerId: uuid,
+          role: "viewer",
+          tags: [],
+          active: false,
+        });
+        const cleanRes = mod.parseB(cleanProto);
+        expect(cleanRes.success).toBe(true);
+        expect(cleanRes.output).not.toBe(cleanProto);
+        expect(Object.getPrototypeOf(cleanRes.output)).toBe(Object.prototype);
+      }
+
+      const sz = sizes.size ?? 0;
+      const bal = sizes.balanced ?? 0;
+      const spd = sizes.speed ?? 0;
+      expect(sz).toBeGreaterThan(0);
+      expect(sz).toBeLessThan(bal);
+      expect(bal).toBeLessThan(spd);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

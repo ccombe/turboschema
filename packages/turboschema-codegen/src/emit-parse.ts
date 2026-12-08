@@ -40,10 +40,18 @@ import {
   mayAcceptUndefined,
 } from "./emit-parse-helpers.ts";
 import { emitStandardObjectBody } from "./emit-parse-object.ts";
+import {
+  computeLtoHashTable,
+  resolveCodegenOptimize,
+  type CodegenOptimizeOptions,
+  type InlineLevel,
+  type LtoHashTable,
+  type SharedVirtualModule,
+} from "./lto.ts";
 
 export type ParserResultStyle = "turboschema" | "zod" | "valibot" | "arktype" | "effect" | "typia";
 
-export interface EmitParseOptions {
+export interface EmitParseOptions extends CodegenOptimizeOptions {
   /** Import specifier for turboschema runtime helpers (default: "@turboschema/runtime"). */
   readonly runtimeSpecifier?: string;
   /** Target export kind: "parser" (compile) or "json" (compileJson). */
@@ -58,39 +66,77 @@ export interface EmitParseOptions {
   readonly resultStyle?: ParserResultStyle;
 }
 
+interface LtoEmitContext {
+  readonly hashes: LtoHashTable;
+  readonly sharedMap: Map<string, string>;
+  readonly runtimeSpecifier: string;
+  readonly inline: InlineLevel;
+}
+
 class ParseEmitter {
   private readonly ir: CompiledIR;
-  private readonly runtimeImports = new Set<string>([
-    "_ERR",
-    "_errPath",
-    "_errMsg",
-    "_fail",
-    "TurboSchemaError",
-  ]);
+  private readonly inline: InlineLevel;
+  private readonly ltoCtx: LtoEmitContext | null;
+  private readonly localRootId: NodeId | null;
+  private readonly localRootNonStrict: boolean;
+  private readonly runtimeImports = new Set<string>();
+  private readonly ltoImports = new Map<string, string>();
   private readonly regexes = new Map<string, string>();
   private readonly valueSets = new Map<string, string>();
   private readonly keySets = new Map<string, string>();
+  private readonly strictFieldTables = new Map<string, string>();
   private readonly calledFns = new Set<NodeId>();
   private readonly emittedFns = new Map<NodeId, string>();
   private readonly calledNonStrictFns = new Set<NodeId>();
   private readonly emittedNonStrictFns = new Map<NodeId, string>();
   private usesNumKeyRegex = false;
 
-  constructor(ir: CompiledIR) {
+  constructor(
+    ir: CompiledIR,
+    inline: InlineLevel = "all",
+    ltoCtx: LtoEmitContext | null = null,
+    localRootId: NodeId | null = null,
+    localRootNonStrict = false,
+  ) {
     this.ir = ir;
+    this.inline = inline;
+    this.ltoCtx = ltoCtx;
+    this.localRootId = localRootId;
+    this.localRootNonStrict = localRootNonStrict;
   }
 
   private useProp(): void {
     this.runtimeImports.add("_prop");
   }
 
+  private importLtoSub(id: NodeId, nonStrict: boolean): string | null {
+    if (!this.ltoCtx) return null;
+    if (this.localRootId === id && this.localRootNonStrict === nonStrict) return null;
+    const modId = this.ltoCtx.hashes.getLtoModuleId(id, nonStrict);
+    if (!modId) return null;
+    const existing = this.ltoImports.get(modId);
+    if (existing !== undefined) return existing;
+    const localName = `_s${this.ltoImports.size}`;
+    this.ltoImports.set(modId, localName);
+    if (!this.ltoCtx.sharedMap.has(modId)) {
+      this.ltoCtx.sharedMap.set(modId, "");
+      const subEmitter = new ParseEmitter(this.ir, this.inline, this.ltoCtx, id, nonStrict);
+      this.ltoCtx.sharedMap.set(modId, subEmitter.emitSubModule(id, nonStrict, this.ltoCtx.runtimeSpecifier));
+    }
+    return localName;
+  }
+
   private callFn(id: NodeId): string {
+    const ltoName = this.importLtoSub(id, false);
+    if (ltoName !== null) return ltoName;
     this.calledFns.add(id);
     return `p_${id}`;
   }
 
   private callNonStrictFn(id: NodeId): string {
     if (!canRejectKeys(this.ir.nodes, id)) return this.callFn(id);
+    const ltoName = this.importLtoSub(id, true);
+    if (ltoName !== null) return ltoName;
     this.calledNonStrictFns.add(id);
     return `pn_${id}`;
   }
@@ -157,11 +203,88 @@ class ParseEmitter {
     return name;
   }
 
+  private addStrictFields(entriesCode: string): string {
+    const existing = this.strictFieldTables.get(entriesCode);
+    if (existing) return existing;
+    const name = `_sf${this.strictFieldTables.size}`;
+    this.strictFieldTables.set(entriesCode, name);
+    return name;
+  }
+
+  /**
+   * Returns a compact inline validator function expression for simple leaf nodes
+   * in optimize: "size" mode (e.g. `_vStr`, `_vBool`, `v=>_vStr(v,1,80,1)`),
+   * avoiding separate sub-module / wrapper boilerplate for every (min, max) pair.
+   */
+  private compactValidatorExpr(id: NodeId): string | null {
+    const node = this.ir.nodes[id];
+    if (!node || this.ir.mutates[id] === true) return null;
+    if (node.kind === "boolean" && !node.coerce) {
+      this.runtimeImports.add("_vBool");
+      return "_vBool";
+    }
+    if (node.kind === "string" && !node.coerce) {
+      let min = -1;
+      let max = -1;
+      for (const c of node.checks) {
+        if (c.kind === "min_length") min = Math.max(min, c.min);
+        else if (c.kind === "max_length") max = max === -1 ? c.max : Math.min(max, c.max);
+        else return null;
+      }
+      this.runtimeImports.add("_vStr");
+      if (min === -1 && max === -1) return "_vStr";
+      const utf16 = node.lengthUnit === "utf16" ? ",1" : "";
+      return `(v)=>_vStr(v,${min},${max}${utf16})`;
+    }
+    if (node.kind === "number" && !node.coerce && !node.allowNaN) {
+      let min: number | null = null;
+      let max: number | null = null;
+      let flags = node.allowInfinity ? 1 : 0;
+      for (const c of node.checks) {
+        if (c.kind === "format" && c.format === "integer") flags |= 2;
+        else if (c.kind === "format" && c.format === "safeint") flags |= 4;
+        else if (c.kind === "gt") {
+          if (min === null || c.value > min || (c.value === min && !c.inclusive)) {
+            min = c.value;
+            if (c.inclusive) flags &= ~8;
+            else flags |= 8;
+          }
+        } else if (c.kind === "lt") {
+          if (max === null || c.value < max || (c.value === max && !c.inclusive)) {
+            max = c.value;
+            if (c.inclusive) flags &= ~16;
+            else flags |= 16;
+          }
+        } else {
+          return null;
+        }
+      }
+      this.runtimeImports.add("_vNum");
+      if (min === null && max === null && flags === 0) return "_vNum";
+      return `(v)=>_vNum(v,${min ?? "null"},${max ?? "null"},${flags})`;
+    }
+    if (node.kind === "array" && !node.preserveRef && !node.preserveHoles && !node.preserveSparseHoles) {
+      let min = -1;
+      let max = -1;
+      for (const c of node.checks) {
+        if (c.kind === "min_length") min = Math.max(min, c.min);
+        else if (c.kind === "max_length") max = max === -1 ? c.max : Math.min(max, c.max);
+        else return null;
+      }
+      const elemExpr = this.compactValidatorExpr(node.element) ?? this.callFn(node.element);
+      this.runtimeImports.add("_vArr");
+      if (min === -1 && max === -1) return `(v)=>_vArr(v,${elemExpr})`;
+      return `(v)=>_vArr(v,${elemExpr},${min},${max})`;
+    }
+    return null;
+  }
+
   private failStmt(msgExpr: string, propSegExpr?: string): string {
     if (propSegExpr) {
-      this.useProp();
-      return `{ _fail(${msgExpr}); return _prop(${propSegExpr}); }`;
+      this.runtimeImports.add("_fp");
+      return `return _fp(${msgExpr}, ${propSegExpr});`;
     }
+    this.runtimeImports.add("_fail");
     return `return _fail(${msgExpr});`;
   }
 
@@ -175,6 +298,7 @@ class ParseEmitter {
     indent: string,
     propSegExpr?: string,
   ): string[] | null {
+    if (this.inline === "none") return null;
     if (this.ir.mutates[id] === true) return null;
     const node = this.ir.nodes[id];
     if (!node) return null;
@@ -182,6 +306,27 @@ class ParseEmitter {
     switch (node.kind) {
       case "string": {
         if (node.coerce) return null;
+        if (
+          this.inline === "leaf" &&
+          (node.checks.length > 2 ||
+            node.checks.some(
+              (c) =>
+                c.kind === "regex" ||
+                c.kind === "url" ||
+                c.kind === "jwt" ||
+                c.kind === "ipv6" ||
+                c.kind === "cidrv6" ||
+                c.kind === "base64" ||
+                c.kind === "base64url" ||
+                c.kind === "credit_card" ||
+                c.kind === "iban" ||
+                c.kind === "typia_date_time" ||
+                c.kind === "typia_time" ||
+                c.kind === "typia_regex",
+            ))
+        ) {
+          return null;
+        }
         const utf16 = node.lengthUnit === "utf16";
         const lines: string[] = [
           `${indent}if (typeof ${vVar} !== "string") ${this.failStmt('"expected string"', propSegExpr)}`,
@@ -417,6 +562,7 @@ class ParseEmitter {
         if (node.values.length === 0) {
           return [`${indent}${this.failStmt('"empty enum"', propSegExpr)}`];
         }
+        if (this.inline === "leaf" && node.values.length > 2) return null;
         if (node.values.length <= 6) {
           const cond = node.values.map((val) => `${vVar} !== ${jsPrimitive(val)}`).join(" && ");
           return [`${indent}if (${cond}) ${this.failStmt('"invalid enum value"', propSegExpr)}`];
@@ -480,9 +626,15 @@ class ParseEmitter {
     return emitStandardObjectBody(
       {
         ir: this.ir,
+        isSizeMode: this.inline === "none",
         callFn: (id) => this.callFn(id),
+        compactValidatorExpr: (id) => this.compactValidatorExpr(id),
         addKeySet: (keys) => this.addKeySet(keys),
+        addStrictFields: (entriesCode) => this.addStrictFields(entriesCode),
         useProp: () => this.useProp(),
+        useRuntime: (name) => {
+          this.runtimeImports.add(name);
+        },
         tryEmitInlineLeaf: (id, vVar, indent, propSegExpr) =>
           this.tryEmitInlineLeaf(id, vVar, indent, propSegExpr),
       },
@@ -1445,19 +1597,10 @@ class ParseEmitter {
     return lines.join("\n");
   }
 
-  emit(options: EmitParseOptions): string {
-    const runtimeSpecifier = options.runtimeSpecifier ?? "@turboschema/runtime";
-    const kind = options.kind ?? "parser";
-    const resultStyle = options.resultStyle ?? "turboschema";
-    if (resultStyle === "typia") {
-      this.runtimeImports.add("_valueAt");
-    }
-
-    // Demand-driven emission from rootId: inlined leaf nodes with zero callers are never emitted!
-    this.calledFns.add(this.ir.rootId);
-    const worklist: Array<{ id: NodeId; nonStrict: boolean }> = [
-      { id: this.ir.rootId, nonStrict: false },
-    ];
+  private runWorklist(rootId: NodeId, nonStrict: boolean): string[] {
+    if (nonStrict) this.calledNonStrictFns.add(rootId);
+    else this.calledFns.add(rootId);
+    const worklist: Array<{ id: NodeId; nonStrict: boolean }> = [{ id: rootId, nonStrict }];
     while (worklist.length > 0) {
       const item = worklist.pop();
       if (!item) continue;
@@ -1488,18 +1631,25 @@ class ParseEmitter {
       const nsBody = this.emittedNonStrictFns.get(id);
       if (nsBody !== undefined) fnBodies.push(nsBody);
     }
+    return fnBodies;
+  }
 
-    if (resultStyle === "arktype" && kind !== "json") {
-      this.runtimeImports.add("ArkTypeErrors");
+  private buildHeader(runtimeSpecifier: string, fnBodies: ReadonlyArray<string>): string[] {
+    const joined = fnBodies.join("\n");
+    if (joined.includes("_ERR")) this.runtimeImports.add("_ERR");
+    if (joined.includes("_fail(")) this.runtimeImports.add("_fail");
+    if (joined.includes("_prop(")) this.runtimeImports.add("_prop");
+    if (joined.includes("_fp(")) this.runtimeImports.add("_fp");
+
+    const header: string[] = [];
+    if (this.runtimeImports.size > 0) {
+      header.push(
+        `import { ${Array.from(this.runtimeImports).sort((a, b) => a.localeCompare(b)).join(", ")} } from ${jsString(runtimeSpecifier)};`,
+      );
     }
-    if (resultStyle === "zod" && kind !== "json") {
-      this.runtimeImports.add("_safeError");
+    for (const [modId, localName] of this.ltoImports) {
+      header.push(`import ${localName} from ${jsString(modId)};`);
     }
-
-    const header: string[] = [
-      `import { ${Array.from(this.runtimeImports).sort((a, b) => a.localeCompare(b)).join(", ")} } from ${jsString(runtimeSpecifier)};`,
-    ];
-
     if (this.usesNumKeyRegex) {
       header.push(`const _NUM_KEY_RE = /^-?\\d+(?:\\.\\d+)?$/;`);
     }
@@ -1512,14 +1662,65 @@ class ParseEmitter {
     for (const [key, name] of this.keySets) {
       header.push(`const ${name} = new Set([${key}]);`);
     }
+    for (const [entriesCode, name] of this.strictFieldTables) {
+      header.push(`const ${name} = [${entriesCode}];`);
+    }
+    return header;
+  }
 
-    const rootCall = `p_${this.ir.rootId}`;
+  emitSubModule(targetId: NodeId, nonStrict: boolean, runtimeSpecifier: string): string {
+    const fnBodies = this.runWorklist(targetId, nonStrict);
+    const header = this.buildHeader(runtimeSpecifier, fnBodies);
+    const exportName = nonStrict ? `pn_${targetId}` : `p_${targetId}`;
+    const parts = [header.join("\n"), fnBodies.join("\n\n"), `export default ${exportName};`].filter(
+      (s) => s.length > 0,
+    );
+    return parts.join("\n\n") + "\n";
+  }
+
+  emit(options: EmitParseOptions, useWrapFactory: boolean): string {
+    const runtimeSpecifier = options.runtimeSpecifier ?? "@turboschema/runtime";
+    const kind = options.kind ?? "parser";
+    const resultStyle = options.resultStyle ?? "turboschema";
+
+    // If LTO is enabled and root itself is LTO-worthy, delegate directly to its shared sub-module
+    const rootLtoName = this.importLtoSub(this.ir.rootId, false);
+    const fnBodies = rootLtoName !== null ? [] : this.runWorklist(this.ir.rootId, false);
+    const rootCall = rootLtoName ?? `p_${this.ir.rootId}`;
+
     let exportsBlock: string;
+    if (useWrapFactory) {
+      const wrapHelper =
+        kind === "json"
+          ? resultStyle === "typia"
+            ? "_wrapJsonTypia"
+            : "_wrapJson"
+          : resultStyle === "zod"
+            ? "_wrapZod"
+            : resultStyle === "valibot"
+              ? "_wrapValibot"
+              : resultStyle === "arktype"
+                ? "_wrapArktype"
+                : resultStyle === "effect"
+                  ? "_wrapEffect"
+                  : resultStyle === "typia"
+                    ? "_wrapTypia"
+                    : "_wrapParser";
+      this.runtimeImports.add(wrapHelper);
+      exportsBlock = `export default /* @__PURE__ */ ${wrapHelper}(${rootCall});`;
+    } else {
+      this.runtimeImports.add("_ERR");
+      this.runtimeImports.add("_errPath");
+      this.runtimeImports.add("_errMsg");
+      this.runtimeImports.add("TurboSchemaError");
+      if (resultStyle === "typia") this.runtimeImports.add("_valueAt");
+      if (resultStyle === "arktype" && kind !== "json") this.runtimeImports.add("ArkTypeErrors");
+      if (resultStyle === "zod" && kind !== "json") this.runtimeImports.add("_safeError");
 
-    const pathRoot = resultStyle === "typia" ? "$input" : "$";
-    if (kind === "json") {
-      if (resultStyle === "typia") {
-        exportsBlock = `export function parse(json) {
+      const pathRoot = resultStyle === "typia" ? "$input" : "$";
+      if (kind === "json") {
+        if (resultStyle === "typia") {
+          exportsBlock = `export function parse(json) {
   let _parsed;
   try {
     _parsed = JSON.parse(json);
@@ -1554,8 +1755,8 @@ export function isParse(json) {
 }
 
 export default { parse, safeParse, isParse };`;
-      } else {
-        exportsBlock = `export function parse(json) {
+        } else {
+          exportsBlock = `export function parse(json) {
   let _parsed;
   try {
     _parsed = JSON.parse(json);
@@ -1579,9 +1780,9 @@ export function safeParse(json) {
 }
 
 export default { parse, safeParse };`;
-      }
-    } else if (resultStyle === "arktype") {
-      exportsBlock = `export function parse(v) {
+        }
+      } else if (resultStyle === "arktype") {
+        exportsBlock = `export function parse(v) {
   const _r = ${rootCall}(v);
   if (_r === _ERR) throw new TurboSchemaError("$" + _errPath, _errMsg);
   return _r;
@@ -1602,8 +1803,8 @@ export function is(v) {
 }
 
 export default { parse, apply, safeParse, is };`;
-    } else {
-      exportsBlock = `export function parse(v) {
+      } else {
+        exportsBlock = `export function parse(v) {
   const _r = ${rootCall}(v);
   if (_r === _ERR) throw new TurboSchemaError("${pathRoot}" + _errPath, _errMsg);
   return _r;
@@ -1629,12 +1830,49 @@ export function is(v) {
     ? `\n\nexport function asserts(v) {\n  if (${rootCall}(v) === _ERR) throw new TurboSchemaError("$" + _errPath, _errMsg);\n}\n\nexport default { parse, safeParse, is, asserts };`
     : `\n\nexport default { parse, safeParse, is };`
 }`;
+      }
     }
 
-    return [header.join("\n"), fnBodies.join("\n\n"), exportsBlock].join("\n\n") + "\n";
+    const header = this.buildHeader(runtimeSpecifier, fnBodies);
+    const parts = [header.join("\n"), fnBodies.join("\n\n"), exportsBlock].filter(
+      (s) => s.length > 0,
+    );
+    return parts.join("\n\n") + "\n";
   }
 }
 
+export interface EmitParserResult {
+  readonly code: string;
+  readonly sharedModules: ReadonlyArray<SharedVirtualModule>;
+}
+
+export function emitParserWithLto(
+  ir: CompiledIR,
+  options: EmitParseOptions = {},
+): EmitParserResult {
+  const runtimeSpecifier = options.runtimeSpecifier ?? "@turboschema/runtime";
+  const resolved = resolveCodegenOptimize(options);
+  if (!resolved.lto) {
+    const code = new ParseEmitter(ir, resolved.inline).emit(options, resolved.useWrapFactory);
+    return { code, sharedModules: [] };
+  }
+  const sharedMap = new Map<string, string>();
+  const hashes = computeLtoHashTable(ir, resolved.inline);
+  const ltoCtx: LtoEmitContext = {
+    hashes,
+    sharedMap,
+    runtimeSpecifier,
+    inline: resolved.inline,
+  };
+  const code = new ParseEmitter(ir, resolved.inline, ltoCtx).emit(options, resolved.useWrapFactory);
+  const sharedModules: SharedVirtualModule[] = [];
+  for (const [id, modCode] of sharedMap) {
+    if (modCode.length > 0) sharedModules.push({ id, code: modCode });
+  }
+  return { code, sharedModules };
+}
+
 export function emitParserModule(ir: CompiledIR, options: EmitParseOptions = {}): string {
-  return new ParseEmitter(ir).emit(options);
+  const resolved = resolveCodegenOptimize({ ...options, lto: false });
+  return new ParseEmitter(ir, resolved.inline).emit(options, resolved.useWrapFactory);
 }

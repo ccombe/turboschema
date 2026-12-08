@@ -1579,7 +1579,7 @@ export class TestDO extends DurableObject {
         if (!transformed) continue;
 
         assertNoTsSyntaxErrors(transformed.code.replace(/^#!.*\n/, ""), `fuzz-${idx}.ts`);
-        expect(transformed.virtualModules.length).toBe(1);
+        expect(transformed.virtualModules.filter((m) => !m.id.includes("/sub-")).length).toBe(1);
         for (const vm of transformed.virtualModules) {
           assertNoTsSyntaxErrors(vm.code, vm.id);
           expect(vm.code).not.toContain("new Function");

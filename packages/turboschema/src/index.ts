@@ -19,7 +19,10 @@ export { TurboSchemaCompileError, ZodOptCompileError } from "@turboschema/ir";
 export {
   transformSource,
   type BuiltinFrontendId,
+  type CodegenOptimizeOptions,
   type CompiledVirtualModule,
+  type InlineLevel,
+  type OptimizePreset,
   type SchemaFrontend,
   type TransformFileResult,
   type TurboSchemaTransformOptions,

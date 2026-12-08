@@ -25,9 +25,16 @@ import { pathToFileURL } from "node:url";
 import ts from "typescript";
 import {
   compileIRToCode,
+  resolveCodegenOptimize,
+  type CodegenOptimizeOptions,
   type CompileTarget,
+  type InlineLevel,
+  type OptimizePreset,
   type ParserResultStyle,
+  type SharedVirtualModule,
 } from "@turboschema/codegen";
+
+export type { CodegenOptimizeOptions, InlineLevel, OptimizePreset };
 import { TurboSchemaCompileError, type CompiledIR } from "@turboschema/ir";
 import {
   applyTextEdits,
@@ -63,7 +70,7 @@ export interface SchemaFrontend {
 export type UnsupportedBehavior = "fallback" | "warn" | "error";
 export type BuiltinFrontendId = "zod" | "valibot" | "arktype" | "effect" | "yup" | "typia";
 
-export interface TurboSchemaTransformOptions {
+export interface TurboSchemaTransformOptions extends CodegenOptimizeOptions {
   /** Schema frontends to activate by name (e.g. ["valibot"]) or adapter object (default: auto-loads on demand). */
   readonly frontends?: ReadonlyArray<SchemaFrontend | BuiltinFrontendId>;
   /**
@@ -1892,10 +1899,20 @@ export async function transformSource(
   const localPrefix = pickLocalVarPrefix(sourceText);
   let varCounter = 0;
 
+  const codegenOpt = resolveCodegenOptimize(options);
+
   function registerCompiledModule(
     keyPrefix: string,
     code: string,
+    sharedModules?: ReadonlyArray<SharedVirtualModule>,
   ): string {
+    if (sharedModules) {
+      for (const sm of sharedModules) {
+        if (!virtualModuleMap.has(sm.id)) {
+          virtualModuleMap.set(sm.id, { id: sm.id, code: sm.code });
+        }
+      }
+    }
     const hash = createHash("sha256")
       .update(keyPrefix)
       .update("\0")
@@ -1942,9 +1959,12 @@ export async function transformSource(
       const compiled = compileIRToCode(ir, {
         target: call.target,
         runtimeSpecifier,
+        optimize: codegenOpt.optimize,
+        lto: codegenOpt.lto,
+        inline: codegenOpt.inline,
       });
 
-      const localVar = registerCompiledModule(call.target, compiled.code);
+      const localVar = registerCompiledModule(call.target, compiled.code, compiled.sharedModules);
       const start = call.callNode.getStart(sf);
       const end = call.callNode.getEnd();
       excludedSpans.push({ start, end });
@@ -2007,6 +2027,7 @@ export async function transformSource(
         call.style === "yup" ? "turboschema" : call.style;
       const isYupCast = call.style === "yup" && call.method === "cast";
       let compiledCode: string;
+      let compiledShared: ReadonlyArray<SharedVirtualModule> | undefined;
       try {
         const ir = isYupCast
           ? frontend.extractCast
@@ -2018,11 +2039,16 @@ export async function transformSource(
             ? frontend.extractAllows(evalRes.value)
             : frontend.extract(evalRes.value, call.extractOptions);
         const runtimeSpecifier = options.runtimeSpecifier ?? "@turboschema/runtime";
-        compiledCode = compileIRToCode(ir, {
+        const compiled = compileIRToCode(ir, {
           target: "parser",
           runtimeSpecifier,
           resultStyle,
-        }).code;
+          optimize: codegenOpt.optimize,
+          lto: codegenOpt.lto,
+          inline: codegenOpt.inline,
+        });
+        compiledCode = compiled.code;
+        compiledShared = compiled.sharedModules;
       } catch (err) {
         if (call.style === "arktype") arktypeFallbackCount++;
         if (onUnsupported === "error") throw err;
@@ -2039,7 +2065,7 @@ export async function transformSource(
         : call.style === "arktype" && call.method === "is"
           ? "arktype-allows"
           : `${call.style}-parser`;
-      const localVar = registerCompiledModule(keyPrefix, compiledCode);
+      const localVar = registerCompiledModule(keyPrefix, compiledCode, compiledShared);
 
       if (call.style === "zod" || call.style === "arktype") {
         // Replace `Schema.parse` / `Schema.assert` / `Schema.allows` / `Schema` -> `__turboschema_0.<method>`, keeping `(input)` untouched
@@ -2189,11 +2215,15 @@ export async function transformSource(
         target: call.spec.target,
         runtimeSpecifier,
         resultStyle: "typia",
+        optimize: codegenOpt.optimize,
+        lto: codegenOpt.lto,
+        inline: codegenOpt.inline,
       });
 
       const localVar = registerCompiledModule(
         `typia-${call.spec.target}-${call.spec.objectMode}`,
         compiled.code,
+        compiled.sharedModules,
       );
       const accessor = call.spec.memberProp ? `${localVar}.${call.spec.memberProp}` : localVar;
 

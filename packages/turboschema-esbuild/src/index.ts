@@ -34,7 +34,7 @@ export function turboschemaEsbuild(options: TurboSchemaEsbuildOptions = {}): Plu
     name: "turboschema",
     setup(build) {
       build.onResolve({ filter: /^virtual:turboschema\// }, (args) => {
-        resolveDirs.set(args.path, args.resolveDir);
+        if (args.resolveDir) resolveDirs.set(args.path, args.resolveDir);
         return { path: args.path, namespace: VIRTUAL_NS };
       });
 

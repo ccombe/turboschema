@@ -15,15 +15,53 @@ import {
 
 export interface StandardObjectEmitHost {
   readonly ir: CompiledIR;
+  readonly isSizeMode: boolean;
   callFn(id: NodeId): string;
+  compactValidatorExpr(id: NodeId): string | null;
   addKeySet(keys: ReadonlyArray<string>): string;
+  addStrictFields(entriesCode: string): string;
   useProp(): void;
+  useRuntime(name: string): void;
   tryEmitInlineLeaf(
     id: NodeId,
     vVar: string,
     indent: string,
     propSegExpr?: string,
   ): string[] | null;
+}
+
+/**
+ * Returns true if validating node `id` on a non-mutating pass could ever return
+ * a different object reference than its input (e.g. a nested object/array/record
+ * that falls back to cloning a non-plain-prototype or non-enumerable value).
+ */
+function canNonMutatingRefChange(nodes: ReadonlyArray<IRNode>, id: NodeId): boolean {
+  const n = nodes[id];
+  if (!n) return true;
+  switch (n.kind) {
+    case "string":
+    case "number":
+    case "bigint":
+    case "boolean":
+    case "date":
+    case "literal":
+    case "enum":
+    case "null":
+    case "undefined":
+    case "void":
+    case "never":
+    case "function":
+      return false;
+    case "optional":
+      return n.omitNull === true || canNonMutatingRefChange(nodes, n.inner);
+    case "nullable":
+    case "nonoptional":
+      return canNonMutatingRefChange(nodes, n.inner);
+    case "union":
+      return n.options.some((opt) => canNonMutatingRefChange(nodes, opt));
+    default:
+      return true;
+  }
 }
 
 export function emitStandardObjectBody(
@@ -128,7 +166,83 @@ export function emitStandardObjectBody(
     activeProps.length > 0;
   const hasProtoKey = !needsOutputObj && propMeta.some((m) => m.protoKey);
   const needsInhFlag = hasProtoKey || checkNonEnumProps;
-  const needsSubValTracking = !needsOutputObj && activeProps.length > 0;
+  const canUseColdCloneOwn =
+    !needsOutputObj &&
+    effectiveMode.kind === "strict" &&
+    activeProps.length > 0 &&
+    !node.omitUndefinedProps &&
+    !node.allowMissingUndefinedRequired &&
+    propMeta.every(
+      (m) =>
+        m.optin !== "defaulted" &&
+        !(host.ir.nodes[m.prop.schema]?.kind === "catch") &&
+        !canNonMutatingRefChange(host.ir.nodes, m.prop.schema),
+    );
+  const needsSubValTracking = !needsOutputObj && activeProps.length > 0 && !canUseColdCloneOwn;
+
+  // In optimize: "size" mode, emit a single hoisted descriptor + _strictObj() call
+  // for standard strictObject nodes (including nested objects/arrays & defaulted fields).
+  if (
+    host.isSizeMode &&
+    effectiveMode.kind === "strict" &&
+    activeProps.length > 0 &&
+    !hasProtoKey &&
+    !node.omitUndefinedProps &&
+    !node.allowMissingUndefinedRequired &&
+    !node.optionalOwnKeysOnly &&
+    !node.includeNonEnumOwnKeys &&
+    !node.ownKeysOnly &&
+    !node.plainObjectOnly &&
+    !node.acceptsFunction &&
+    propMeta.every((m) => !m.protoKey)
+  ) {
+    let allSimple = true;
+    const entries: string[] = [];
+    for (const { prop, optin, optout, acceptsUndef } of propMeta) {
+      const propNode = host.ir.nodes[prop.schema];
+      if (propNode?.kind === "catch" && propNode.fallbackOnMissing) {
+        allSimple = false;
+        break;
+      }
+      if (optin === undefined) {
+        const fnExpr = host.compactValidatorExpr(prop.schema) ?? host.callFn(prop.schema);
+        entries.push(
+          acceptsUndef
+            ? `[${jsString(prop.key)},${fnExpr},2]`
+            : `[${jsString(prop.key)},${fnExpr}]`,
+        );
+      } else if (
+        optin === "optional" &&
+        optout === "optional" &&
+        propNode?.kind === "optional" &&
+        !propNode.exact &&
+        !propNode.omitNull
+      ) {
+        const fnExpr = host.compactValidatorExpr(propNode.inner) ?? host.callFn(propNode.inner);
+        entries.push(`[${jsString(prop.key)},${fnExpr},1]`);
+      } else if (
+        optin === "defaulted" &&
+        optout !== "optional" &&
+        !(propNode?.kind === "default" && propNode.exact)
+      ) {
+        const fnExpr = host.compactValidatorExpr(prop.schema) ?? host.callFn(prop.schema);
+        entries.push(`[${jsString(prop.key)},${fnExpr},3]`);
+      } else {
+        allSimple = false;
+        break;
+      }
+    }
+    if (allSimple) {
+      host.useRuntime("_strictObj");
+      const sfName = host.addStrictFields(entries.join(","));
+      const flags = (node.acceptsArray ? 1 : 0) | (validateProto ? 2 : 0);
+      return [
+        flags !== 0
+          ? `  return _strictObj(v, ${sfName}, ${flags});`
+          : `  return _strictObj(v, ${sfName});`,
+      ];
+    }
+  }
 
   if (trackPresentCount) {
     lines.push(`  let _kn = 0;`);
@@ -193,7 +307,8 @@ export function emitStandardObjectBody(
 
     if (inlineLines) {
       if (reqOwnCheck) {
-        lines.push(`  if (!Object.hasOwn(v, ${keyLit})) { _fail("missing required key"); return _prop(${segLit}); }`);
+        host.useRuntime("_fp");
+        lines.push(`  if (!Object.hasOwn(v, ${keyLit})) return _fp("missing required key", ${segLit});`);
       }
       lines.push(`  const ${fVar} = ${readExpr};`);
       lines.push(...inlineLines);
@@ -236,18 +351,23 @@ export function emitStandardObjectBody(
     // Fast path 3: required non-proto key rejecting undefined, calling sub-parser
     if (optin === undefined && !protoKey && !acceptsUndef) {
       if (reqOwnCheck) {
-        lines.push(`  if (!Object.hasOwn(v, ${keyLit})) { _fail("missing required key"); return _prop(${segLit}); }`);
+        host.useRuntime("_fp");
+        lines.push(`  if (!Object.hasOwn(v, ${keyLit})) return _fp("missing required key", ${segLit});`);
       }
-      lines.push(`  const _i${idx} = ${readExpr};`);
-      lines.push(`  const ${fVar} = ${host.callFn(prop.schema)}(_i${idx});`);
-      lines.push(`  if (${fVar} === _ERR) return _prop(${segLit});`);
-      if (needsSubValTracking) lines.push(`  if (${fVar} !== _i${idx}) _ch = true;`);
+      if (!needsSubValTracking && !needsOutputObj) {
+        lines.push(`  if (${host.callFn(prop.schema)}(${readExpr}) === _ERR) return _prop(${segLit});`);
+      } else {
+        lines.push(`  const _i${idx} = ${readExpr};`);
+        lines.push(`  const ${fVar} = ${host.callFn(prop.schema)}(_i${idx});`);
+        lines.push(`  if (${fVar} === _ERR) return _prop(${segLit});`);
+        if (needsSubValTracking) lines.push(`  if (${fVar} !== _i${idx}) _ch = true;`);
+        if (needsOutputObj) {
+          const stmt = assignOut(prop.key, fVar);
+          if (stmt) lines.push(`  ${stmt}`);
+        }
+      }
       if (trackPresentCount) lines.push(`  _kn++;`);
       if (checkNonEnumProps) lines.push(`  if (!Object.prototype.propertyIsEnumerable.call(v, ${keyLit})) _inh = true;`);
-      if (needsOutputObj) {
-        const stmt = assignOut(prop.key, fVar);
-        if (stmt) lines.push(`  ${stmt}`);
-      }
       continue;
     }
 
@@ -259,7 +379,8 @@ export function emitStandardObjectBody(
       // Required key: MUST be present via `key in v` (or `Object.hasOwn` for Effect exact mode)
       if (!node.allowMissingUndefinedRequired) {
         const reqPresence = node.optionalOwnKeysOnly ? `Object.hasOwn(v, ${keyLit})` : `${keyLit} in v`;
-        lines.push(`  if (!(${reqPresence})) { _fail("missing required key"); return _prop(${segLit}); }`);
+        host.useRuntime("_fp");
+        lines.push(`  if (!(${reqPresence})) return _fp("missing required key", ${segLit});`);
       }
       if (needsSubValTracking) lines.push(`  ${pVar} = true;`);
       if (trackPresentCount) {
@@ -296,6 +417,15 @@ export function emitStandardObjectBody(
           if (stmt) lines.push(`      ${stmt}`);
         }
         lines.push(`    }`);
+      } else if (
+        propNode?.kind === "optional" &&
+        !propNode.exact &&
+        !needsSubValTracking &&
+        !needsOutputObj
+      ) {
+        lines.push(
+          `    if (_iv !== undefined && ${host.callFn(propNode.inner)}(_iv) === _ERR) return _prop(${segLit});`,
+        );
       } else {
         if (needsSubValTracking) lines.push(`    ${pVar} = true;`);
         lines.push(`    const _r = ${host.callFn(prop.schema)}(_iv);`);
@@ -477,10 +607,19 @@ export function emitStandardObjectBody(
           lines.push(`  let _kc = 0;`);
           lines.push(`  ${extraKeyLoop} { if (${cond}) return _fail("unrecognized keys"); _kc++; }`);
           lines.push(`  const _pr = Object.getPrototypeOf(v);`);
-          lines.push(`  if (${zeroCopyGuardParts.join(" && ")} && _kc === ${expectedCount}) return v;`);
-          lines.push(`  const _m = {};`);
-          emitMaterializeProps("_m");
-          lines.push(`  return _m;`);
+          if (canUseColdCloneOwn) {
+            host.useRuntime("_cloneOwn");
+            const keysLit = `[${activeProps.map((p) => jsString(p.key)).join(", ")}]`;
+            const ownArg = node.optionalOwnKeysOnly ? ", true" : validateProto ? ", false, true" : "";
+            lines.push(
+              `  return ${zeroCopyGuardParts.join(" && ")} && _kc === ${expectedCount} ? v : _cloneOwn(v, ${keysLit}${ownArg});`,
+            );
+          } else {
+            lines.push(`  if (${zeroCopyGuardParts.join(" && ")} && _kc === ${expectedCount}) return v;`);
+            lines.push(`  const _m = {};`);
+            emitMaterializeProps("_m");
+            lines.push(`  return _m;`);
+          }
         }
       }
     } else if (needsOutputObj) {
@@ -495,10 +634,23 @@ export function emitStandardObjectBody(
       lines.push(`    _kc++;`);
       lines.push(`  }`);
       lines.push(`  const _pr = Object.getPrototypeOf(v);`);
-      lines.push(`  if (${zeroCopyGuardParts.join(" && ")} && _kc === ${expectedCount}) return v;`);
-      lines.push(`  const _m = {};`);
-      emitMaterializeProps("_m");
-      lines.push(`  return _m;`);
+      if (canUseColdCloneOwn) {
+        host.useRuntime("_cloneOwn");
+        const skipProto = node.properties.some((p) => p.key === "__proto__");
+        const cloneArgs = skipProto
+          ? `, ${node.optionalOwnKeysOnly ? "true" : "false"}, true`
+          : node.optionalOwnKeysOnly
+            ? ", true"
+            : "";
+        lines.push(
+          `  return ${zeroCopyGuardParts.join(" && ")} && _kc === ${expectedCount} ? v : _cloneOwn(v, ${ks}${cloneArgs});`,
+        );
+      } else {
+        lines.push(`  if (${zeroCopyGuardParts.join(" && ")} && _kc === ${expectedCount}) return v;`);
+        lines.push(`  const _m = {};`);
+        emitMaterializeProps("_m");
+        lines.push(`  return _m;`);
+      }
     }
   } else if (effectiveMode.kind === "loose") {
     if (needsOutputObj) {
