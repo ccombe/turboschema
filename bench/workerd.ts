@@ -413,11 +413,10 @@ ${specs
   } finally {
     if (proc) {
       proc.kill("SIGKILL");
-      await proc.exited.catch(() => {});
+      proc.unref();
     }
     await rm(dir, { recursive: true, force: true });
   }
 }
 
 await main();
-process.exit(0);
