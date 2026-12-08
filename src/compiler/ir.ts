@@ -151,12 +151,12 @@ export interface CompiledIR {
   readonly mutates: ReadonlyArray<boolean>;
 }
 
-export class ZodDoCompileError extends Error {
+export class ZodOptCompileError extends Error {
   readonly schemaPath: string;
 
   constructor(schemaPath: string, message: string) {
-    super(`[zod-do] cannot compile schema at ${schemaPath}: ${message}`);
-    this.name = "ZodDoCompileError";
+    super(`[zod-opt] cannot compile schema at ${schemaPath}: ${message}`);
+    this.name = "ZodOptCompileError";
     this.schemaPath = schemaPath;
   }
 }

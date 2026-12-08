@@ -8,7 +8,7 @@
  */
 
 import {
-  ZodDoCompileError,
+  ZodOptCompileError,
   type BigIntCheckIR,
   type BigIntFormatIR,
   type CompiledIR,
@@ -97,15 +97,44 @@ interface RawSchema {
   };
 }
 
-const VALID_NUMBER_FORMATS = new Set<NumberFormatIR>([
-  "safeint",
-  "int32",
-  "uint32",
-  "float32",
-  "float64",
-]);
+function parseNumberFormat(format: unknown): NumberFormatIR | null {
+  switch (format) {
+    case "safeint":
+    case "int32":
+    case "uint32":
+    case "float32":
+    case "float64":
+      return format;
+    default:
+      return null;
+  }
+}
 
-const VALID_BIGINT_FORMATS = new Set<BigIntFormatIR>(["int64", "uint64"]);
+function parseBigIntFormat(format: unknown): BigIntFormatIR | null {
+  switch (format) {
+    case "int64":
+    case "uint64":
+      return format;
+    default:
+      return null;
+  }
+}
+
+function isRawSchemaDef(value: unknown): value is RawSchemaDef {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "type" in value &&
+    typeof value.type === "string"
+  );
+}
+
+function getRawSchemaDef(value: unknown): RawSchemaDef | null {
+  if (typeof value !== "object" || value === null || !("_zod" in value)) return null;
+  const zod = value._zod;
+  if (typeof zod !== "object" || zod === null || !("def" in zod)) return null;
+  return isRawSchemaDef(zod.def) ? zod.def : null;
+}
 
 function toRegexSpec(re: RegExp): RegexSpec {
   if (re.flags.includes("g") || re.flags.includes("y")) {
@@ -140,7 +169,7 @@ function serializeConstValue(val: unknown, path: string, seenObjs = new Set<obje
   }
   if (typeof val === "object") {
     if (seenObjs.has(val)) {
-      throw new ZodDoCompileError(path, "cyclic default/catch value cannot be serialized AOT");
+      throw new ZodOptCompileError(path, "cyclic default/catch value cannot be serialized AOT");
     }
     seenObjs.add(val);
     try {
@@ -152,7 +181,7 @@ function serializeConstValue(val: unknown, path: string, seenObjs = new Set<obje
       }
       const proto = Object.getPrototypeOf(val);
       if (proto !== Object.prototype && proto !== null) {
-        throw new ZodDoCompileError(
+        throw new ZodOptCompileError(
           path,
           `non-plain object default/catch value (${proto?.constructor?.name ?? "unknown"}) cannot be serialized AOT`,
         );
@@ -166,32 +195,34 @@ function serializeConstValue(val: unknown, path: string, seenObjs = new Set<obje
       seenObjs.delete(val);
     }
   }
-  throw new ZodDoCompileError(
+  throw new ZodOptCompileError(
     path,
     `default/catch value of type '${typeof val}' cannot be serialized AOT`,
   );
 }
 
 function isDeepEqualConst(a: ConstExprIR, b: ConstExprIR): boolean {
-  if (a.kind !== b.kind) return false;
-  switch (a.kind) {
-    case "primitive":
-      return Object.is(a.value, (b as typeof a).value);
-    case "date":
-      return Object.is(a.ms, (b as typeof a).ms);
-    case "array": {
-      const ba = b as typeof a;
-      if (a.items.length !== ba.items.length) return false;
-      return a.items.every((item, i) => isDeepEqualConst(item, ba.items[i]!));
-    }
-    case "object": {
-      const bo = b as typeof a;
-      if (a.entries.length !== bo.entries.length) return false;
-      return a.entries.every(
-        ([k, v], i) => bo.entries[i]![0] === k && isDeepEqualConst(v, bo.entries[i]![1]),
-      );
-    }
+  if (a.kind === "primitive" && b.kind === "primitive") {
+    return Object.is(a.value, b.value);
   }
+  if (a.kind === "date" && b.kind === "date") {
+    return Object.is(a.ms, b.ms);
+  }
+  if (a.kind === "array" && b.kind === "array") {
+    if (a.items.length !== b.items.length) return false;
+    return a.items.every((item, i) => {
+      const other = b.items[i];
+      return other !== undefined && isDeepEqualConst(item, other);
+    });
+  }
+  if (a.kind === "object" && b.kind === "object") {
+    if (a.entries.length !== b.entries.length) return false;
+    return a.entries.every(([k, v], i) => {
+      const other = b.entries[i];
+      return other !== undefined && other[0] === k && isDeepEqualConst(v, other[1]);
+    });
+  }
+  return false;
 }
 
 function extractStaticFnConst(
@@ -203,7 +234,7 @@ function extractStaticFnConst(
     {},
     {
       get(_target, prop) {
-        throw new ZodDoCompileError(
+        throw new ZodOptCompileError(
           path,
           `dynamic ${label} callback accesses context property '${String(prop)}' and cannot be compiled AOT`,
         );
@@ -216,8 +247,8 @@ function extractStaticFnConst(
     v1 = fn(trap);
     v2 = fn(trap);
   } catch (err) {
-    if (err instanceof ZodDoCompileError) throw err;
-    throw new ZodDoCompileError(
+    if (err instanceof ZodOptCompileError) throw err;
+    throw new ZodOptCompileError(
       path,
       `dynamic ${label} callback threw during AOT evaluation: ${err instanceof Error ? err.message : String(err)}`,
     );
@@ -225,7 +256,7 @@ function extractStaticFnConst(
   const c1 = serializeConstValue(v1, path);
   const c2 = serializeConstValue(v2, path);
   if (!isDeepEqualConst(c1, c2)) {
-    throw new ZodDoCompileError(
+    throw new ZodOptCompileError(
       path,
       `non-deterministic ${label} callback (returned different values on repeated evaluation) cannot be compiled AOT`,
     );
@@ -246,7 +277,7 @@ function recognizeStringOverwrite(
 function assertNoUnsupportedChecks(def: RawSchemaDef, path: string): void {
   if (def.checks && def.checks.length > 0) {
     const names = def.checks.map((c) => c._zod?.def?.check ?? "unknown").join(", ");
-    throw new ZodDoCompileError(
+    throw new ZodOptCompileError(
       path,
       `schema of type '${def.type}' has unsupported checks [${names}] (e.g. .refine() / .superRefine()); run custom domain checks after parse()`,
     );
@@ -273,7 +304,7 @@ function extractStringFormatCheck(raw: RawCheckDef, path: string): StringCheckIR
         normalize: Boolean(raw.normalize),
       };
     } catch (err) {
-      throw new ZodDoCompileError(path, err instanceof Error ? err.message : String(err));
+      throw new ZodOptCompileError(path, err instanceof Error ? err.message : String(err));
     }
   }
   if (fmt === "jwt") {
@@ -283,10 +314,10 @@ function extractStringFormatCheck(raw: RawCheckDef, path: string): StringCheckIR
     try {
       return { kind: "regex", pattern: toRegexSpec(raw.pattern), format: fmt };
     } catch (err) {
-      throw new ZodDoCompileError(path, err instanceof Error ? err.message : String(err));
+      throw new ZodOptCompileError(path, err instanceof Error ? err.message : String(err));
     }
   }
-  throw new ZodDoCompileError(path, `unsupported string format '${fmt}' (no compiled pattern)`);
+  throw new ZodOptCompileError(path, `unsupported string format '${fmt}' (no compiled pattern)`);
 }
 
 function extractStringChecks(def: RawSchemaDef, path: string): StringCheckIR[] {
@@ -299,24 +330,24 @@ function extractStringChecks(def: RawSchemaDef, path: string): StringCheckIR[] {
   for (const c of def.checks ?? []) {
     const cd = c._zod?.def;
     if (!cd?.check) {
-      throw new ZodDoCompileError(path, "malformed check on string schema");
+      throw new ZodOptCompileError(path, "malformed check on string schema");
     }
     switch (cd.check) {
       case "min_length":
         if (typeof cd.minimum !== "number") {
-          throw new ZodDoCompileError(path, "invalid min_length check");
+          throw new ZodOptCompileError(path, "invalid min_length check");
         }
         checks.push({ kind: "min_length", min: cd.minimum });
         break;
       case "max_length":
         if (typeof cd.maximum !== "number") {
-          throw new ZodDoCompileError(path, "invalid max_length check");
+          throw new ZodOptCompileError(path, "invalid max_length check");
         }
         checks.push({ kind: "max_length", max: cd.maximum });
         break;
       case "length_equals":
         if (typeof cd.length !== "number") {
-          throw new ZodDoCompileError(path, "invalid length_equals check");
+          throw new ZodOptCompileError(path, "invalid length_equals check");
         }
         checks.push({ kind: "length_equals", length: cd.length });
         break;
@@ -325,11 +356,11 @@ function extractStringChecks(def: RawSchemaDef, path: string): StringCheckIR[] {
         break;
       case "overwrite": {
         if (typeof cd.tx !== "function") {
-          throw new ZodDoCompileError(path, "invalid overwrite check");
+          throw new ZodOptCompileError(path, "invalid overwrite check");
         }
         const op = recognizeStringOverwrite(cd.tx);
         if (!op) {
-          throw new ZodDoCompileError(
+          throw new ZodOptCompileError(
             path,
             "custom .overwrite() closure cannot be compiled AOT (only built-in trim/toLowerCase/toUpperCase are supported)",
           );
@@ -338,7 +369,7 @@ function extractStringChecks(def: RawSchemaDef, path: string): StringCheckIR[] {
         break;
       }
       default:
-        throw new ZodDoCompileError(
+        throw new ZodOptCompileError(
           path,
           `unsupported string check '${cd.check}' (e.g. .refine() cannot be compiled AOT)`,
         );
@@ -351,47 +382,47 @@ function extractNumberChecks(def: RawSchemaDef, path: string): NumberCheckIR[] {
   const checks: NumberCheckIR[] = [];
 
   if (def.check === "number_format" && typeof def.format === "string") {
-    if (!VALID_NUMBER_FORMATS.has(def.format as NumberFormatIR)) {
-      throw new ZodDoCompileError(path, `unsupported number format '${def.format}'`);
+    const fmt = parseNumberFormat(def.format);
+    if (!fmt) {
+      throw new ZodOptCompileError(path, `unsupported number format '${def.format}'`);
     }
-    checks.push({ kind: "format", format: def.format as NumberFormatIR });
+    checks.push({ kind: "format", format: fmt });
   }
 
   for (const c of def.checks ?? []) {
     const cd = c._zod?.def;
     if (!cd?.check) {
-      throw new ZodDoCompileError(path, "malformed check on number schema");
+      throw new ZodOptCompileError(path, "malformed check on number schema");
     }
     switch (cd.check) {
-      case "number_format":
-        if (
-          typeof cd.format !== "string" ||
-          !VALID_NUMBER_FORMATS.has(cd.format as NumberFormatIR)
-        ) {
-          throw new ZodDoCompileError(path, `unsupported number format '${String(cd.format)}'`);
+      case "number_format": {
+        const fmt = parseNumberFormat(cd.format);
+        if (!fmt) {
+          throw new ZodOptCompileError(path, `unsupported number format '${String(cd.format)}'`);
         }
-        checks.push({ kind: "format", format: cd.format as NumberFormatIR });
+        checks.push({ kind: "format", format: fmt });
         break;
+      }
       case "greater_than":
         if (typeof cd.value !== "number") {
-          throw new ZodDoCompileError(path, "non-numeric greater_than check on number schema");
+          throw new ZodOptCompileError(path, "non-numeric greater_than check on number schema");
         }
         checks.push({ kind: "gt", value: cd.value, inclusive: Boolean(cd.inclusive) });
         break;
       case "less_than":
         if (typeof cd.value !== "number") {
-          throw new ZodDoCompileError(path, "non-numeric less_than check on number schema");
+          throw new ZodOptCompileError(path, "non-numeric less_than check on number schema");
         }
         checks.push({ kind: "lt", value: cd.value, inclusive: Boolean(cd.inclusive) });
         break;
       case "multiple_of":
         if (typeof cd.value !== "number") {
-          throw new ZodDoCompileError(path, "non-numeric multiple_of check on number schema");
+          throw new ZodOptCompileError(path, "non-numeric multiple_of check on number schema");
         }
         checks.push({ kind: "multiple_of", value: cd.value });
         break;
       default:
-        throw new ZodDoCompileError(path, `unsupported number check '${cd.check}'`);
+        throw new ZodOptCompileError(path, `unsupported number check '${cd.check}'`);
     }
   }
   return checks;
@@ -401,47 +432,47 @@ function extractBigIntChecks(def: RawSchemaDef, path: string): BigIntCheckIR[] {
   const checks: BigIntCheckIR[] = [];
 
   if (def.check === "bigint_format" && typeof def.format === "string") {
-    if (!VALID_BIGINT_FORMATS.has(def.format as BigIntFormatIR)) {
-      throw new ZodDoCompileError(path, `unsupported bigint format '${def.format}'`);
+    const fmt = parseBigIntFormat(def.format);
+    if (!fmt) {
+      throw new ZodOptCompileError(path, `unsupported bigint format '${def.format}'`);
     }
-    checks.push({ kind: "format", format: def.format as BigIntFormatIR });
+    checks.push({ kind: "format", format: fmt });
   }
 
   for (const c of def.checks ?? []) {
     const cd = c._zod?.def;
     if (!cd?.check) {
-      throw new ZodDoCompileError(path, "malformed check on bigint schema");
+      throw new ZodOptCompileError(path, "malformed check on bigint schema");
     }
     switch (cd.check) {
-      case "bigint_format":
-        if (
-          typeof cd.format !== "string" ||
-          !VALID_BIGINT_FORMATS.has(cd.format as BigIntFormatIR)
-        ) {
-          throw new ZodDoCompileError(path, `unsupported bigint format '${String(cd.format)}'`);
+      case "bigint_format": {
+        const fmt = parseBigIntFormat(cd.format);
+        if (!fmt) {
+          throw new ZodOptCompileError(path, `unsupported bigint format '${String(cd.format)}'`);
         }
-        checks.push({ kind: "format", format: cd.format as BigIntFormatIR });
+        checks.push({ kind: "format", format: fmt });
         break;
+      }
       case "greater_than":
         if (typeof cd.value !== "bigint") {
-          throw new ZodDoCompileError(path, "non-bigint greater_than check on bigint schema");
+          throw new ZodOptCompileError(path, "non-bigint greater_than check on bigint schema");
         }
         checks.push({ kind: "gt", value: cd.value, inclusive: Boolean(cd.inclusive) });
         break;
       case "less_than":
         if (typeof cd.value !== "bigint") {
-          throw new ZodDoCompileError(path, "non-bigint less_than check on bigint schema");
+          throw new ZodOptCompileError(path, "non-bigint less_than check on bigint schema");
         }
         checks.push({ kind: "lt", value: cd.value, inclusive: Boolean(cd.inclusive) });
         break;
       case "multiple_of":
         if (typeof cd.value !== "bigint") {
-          throw new ZodDoCompileError(path, "non-bigint multiple_of check on bigint schema");
+          throw new ZodOptCompileError(path, "non-bigint multiple_of check on bigint schema");
         }
         checks.push({ kind: "multiple_of", value: cd.value });
         break;
       default:
-        throw new ZodDoCompileError(path, `unsupported bigint check '${cd.check}'`);
+        throw new ZodOptCompileError(path, `unsupported bigint check '${cd.check}'`);
     }
   }
   return checks;
@@ -452,7 +483,7 @@ function extractDateChecks(def: RawSchemaDef, path: string): DateCheckIR[] {
   for (const c of def.checks ?? []) {
     const cd = c._zod?.def;
     if (!cd?.check) {
-      throw new ZodDoCompileError(path, "malformed check on date schema");
+      throw new ZodOptCompileError(path, "malformed check on date schema");
     }
     const ms =
       cd.value instanceof Date
@@ -461,7 +492,7 @@ function extractDateChecks(def: RawSchemaDef, path: string): DateCheckIR[] {
           ? cd.value
           : Number.NaN;
     if (Number.isNaN(ms)) {
-      throw new ZodDoCompileError(path, `invalid date bound in check '${cd.check}'`);
+      throw new ZodOptCompileError(path, `invalid date bound in check '${cd.check}'`);
     }
     switch (cd.check) {
       case "greater_than":
@@ -471,7 +502,7 @@ function extractDateChecks(def: RawSchemaDef, path: string): DateCheckIR[] {
         checks.push({ kind: "lt", valueMs: ms, inclusive: Boolean(cd.inclusive) });
         break;
       default:
-        throw new ZodDoCompileError(path, `unsupported date check '${cd.check}'`);
+        throw new ZodOptCompileError(path, `unsupported date check '${cd.check}'`);
     }
   }
   return checks;
@@ -482,24 +513,24 @@ function extractLengthChecks(def: RawSchemaDef, path: string): LengthCheckIR[] {
   for (const c of def.checks ?? []) {
     const cd = c._zod?.def;
     if (!cd?.check) {
-      throw new ZodDoCompileError(path, "malformed check on array schema");
+      throw new ZodOptCompileError(path, "malformed check on array schema");
     }
     switch (cd.check) {
       case "min_length":
-        if (typeof cd.minimum !== "number") throw new ZodDoCompileError(path, "invalid min_length");
+        if (typeof cd.minimum !== "number") throw new ZodOptCompileError(path, "invalid min_length");
         checks.push({ kind: "min_length", min: cd.minimum });
         break;
       case "max_length":
-        if (typeof cd.maximum !== "number") throw new ZodDoCompileError(path, "invalid max_length");
+        if (typeof cd.maximum !== "number") throw new ZodOptCompileError(path, "invalid max_length");
         checks.push({ kind: "max_length", max: cd.maximum });
         break;
       case "length_equals":
         if (typeof cd.length !== "number")
-          throw new ZodDoCompileError(path, "invalid length_equals");
+          throw new ZodOptCompileError(path, "invalid length_equals");
         checks.push({ kind: "length_equals", length: cd.length });
         break;
       default:
-        throw new ZodDoCompileError(path, `unsupported array check '${cd.check}'`);
+        throw new ZodOptCompileError(path, `unsupported array check '${cd.check}'`);
     }
   }
   return checks;
@@ -510,23 +541,23 @@ function extractSizeChecks(def: RawSchemaDef, path: string): SizeCheckIR[] {
   for (const c of def.checks ?? []) {
     const cd = c._zod?.def;
     if (!cd?.check) {
-      throw new ZodDoCompileError(path, "malformed check on sizable schema");
+      throw new ZodOptCompileError(path, "malformed check on sizable schema");
     }
     switch (cd.check) {
       case "min_size":
-        if (typeof cd.minimum !== "number") throw new ZodDoCompileError(path, "invalid min_size");
+        if (typeof cd.minimum !== "number") throw new ZodOptCompileError(path, "invalid min_size");
         checks.push({ kind: "min_size", min: cd.minimum });
         break;
       case "max_size":
-        if (typeof cd.maximum !== "number") throw new ZodDoCompileError(path, "invalid max_size");
+        if (typeof cd.maximum !== "number") throw new ZodOptCompileError(path, "invalid max_size");
         checks.push({ kind: "max_size", max: cd.maximum });
         break;
       case "size_equals":
-        if (typeof cd.size !== "number") throw new ZodDoCompileError(path, "invalid size_equals");
+        if (typeof cd.size !== "number") throw new ZodOptCompileError(path, "invalid size_equals");
         checks.push({ kind: "size_equals", size: cd.size });
         break;
       default:
-        throw new ZodDoCompileError(path, `unsupported size check '${cd.check}'`);
+        throw new ZodOptCompileError(path, `unsupported size check '${cd.check}'`);
     }
   }
   return checks;
@@ -586,9 +617,11 @@ function tryBuildDiscriminator(
     objNodes.push({ id, obj });
   }
 
+  const firstObj = objNodes[0];
+  if (!firstObj) return null;
   const candidateKeys: string[] = explicitKey
     ? [explicitKey]
-    : objNodes[0]!.obj.properties.map((p) => p.key);
+    : firstObj.obj.properties.map((p) => p.key);
 
   for (const key of candidateKeys) {
     const seen = new Set<string | number | boolean | null>();
@@ -648,8 +681,7 @@ function getFiniteStringKeys(
 function computeMutates(nodes: ReadonlyArray<IRNode>): boolean[] {
   const mutates = new Array<boolean>(nodes.length).fill(false);
 
-  for (let i = 0; i < nodes.length; i++) {
-    const n = nodes[i]!;
+  for (const [i, n] of nodes.entries()) {
     switch (n.kind) {
       case "string":
         if (n.coerce || n.checks.some((c) => c.kind === "overwrite" || c.kind === "url")) {
@@ -681,9 +713,8 @@ function computeMutates(nodes: ReadonlyArray<IRNode>): boolean[] {
   let changed = true;
   while (changed) {
     changed = false;
-    for (let i = 0; i < nodes.length; i++) {
+    for (const [i, n] of nodes.entries()) {
       if (mutates[i]) continue;
-      const n = nodes[i]!;
       let m = false;
       switch (n.kind) {
         case "object":
@@ -734,15 +765,14 @@ export function extractIR(schema: unknown): CompiledIR {
 
   function visit(raw: unknown, path: string): NodeId {
     if (typeof raw !== "object" || raw === null) {
-      throw new ZodDoCompileError(path, "expected a Zod v4 schema object");
+      throw new ZodOptCompileError(path, "expected a Zod v4 schema object");
     }
     const existing = seen.get(raw);
     if (existing !== undefined) return existing;
 
-    const s = raw as RawSchema;
-    const def = s._zod?.def;
-    if (!def || typeof def.type !== "string") {
-      throw new ZodDoCompileError(
+    const def = getRawSchemaDef(raw);
+    if (!def) {
+      throw new ZodOptCompileError(
         path,
         "object does not look like a Zod v4 schema (missing _zod.def.type)",
       );
@@ -751,7 +781,7 @@ export function extractIR(schema: unknown): CompiledIR {
     if (def.type === "lazy") {
       assertNoUnsupportedChecks(def, path);
       if (typeof def.getter !== "function") {
-        throw new ZodDoCompileError(path, "malformed z.lazy() schema (missing getter)");
+        throw new ZodOptCompileError(path, "malformed z.lazy() schema (missing getter)");
       }
       const id = nodes.length;
       nodes.push(undefined);
@@ -759,21 +789,22 @@ export function extractIR(schema: unknown): CompiledIR {
 
       const target = def.getter();
       if (typeof target !== "object" || target === null) {
-        throw new ZodDoCompileError(path, "z.lazy() getter did not return a Zod v4 schema");
+        throw new ZodOptCompileError(path, "z.lazy() getter did not return a Zod v4 schema");
       }
-      const targetDef = (target as RawSchema)._zod?.def;
-      if (!targetDef || typeof targetDef.type !== "string") {
-        throw new ZodDoCompileError(path, "z.lazy() getter did not return a Zod v4 schema");
+      const targetDef = getRawSchemaDef(target);
+      if (!targetDef) {
+        throw new ZodOptCompileError(path, "z.lazy() getter did not return a Zod v4 schema");
       }
-      if (!seen.has(target)) {
+      const existingTargetId = seen.get(target);
+      if (existingTargetId === undefined) {
         seen.set(target, id);
         nodes[id] = buildNode(targetDef, path);
         return id;
       }
-      const targetId = seen.get(target)!;
+      const targetId = existingTargetId;
       const targetNode = nodes[targetId];
       if (!targetNode) {
-        throw new ZodDoCompileError(
+        throw new ZodOptCompileError(
           path,
           "direct cyclic z.lazy(() => self) without container is uninhabited",
         );
@@ -865,7 +896,7 @@ export function extractIR(schema: unknown): CompiledIR {
           ) {
             values.push(v);
           } else {
-            throw new ZodDoCompileError(path, `unsupported literal value of type '${typeof v}'`);
+            throw new ZodOptCompileError(path, `unsupported literal value of type '${typeof v}'`);
           }
         }
         return { kind: "literal", values };
@@ -874,7 +905,7 @@ export function extractIR(schema: unknown): CompiledIR {
       case "enum": {
         assertNoUnsupportedChecks(def, path);
         if (!def.entries || typeof def.entries !== "object") {
-          throw new ZodDoCompileError(path, "malformed enum schema (missing entries)");
+          throw new ZodOptCompileError(path, "malformed enum schema (missing entries)");
         }
         return { kind: "enum", values: getZodEnumValues(def.entries) };
       }
@@ -892,9 +923,9 @@ export function extractIR(schema: unknown): CompiledIR {
 
         let mode: ObjectModeIR = { kind: "strip" };
         if (def.catchall !== undefined && def.catchall !== null) {
-          const catchDef = (def.catchall as RawSchema)._zod?.def;
+          const catchDef = getRawSchemaDef(def.catchall);
           if (!catchDef) {
-            throw new ZodDoCompileError(path, "malformed object catchall schema");
+            throw new ZodOptCompileError(path, "malformed object catchall schema");
           }
           if (catchDef.type === "never") {
             mode = { kind: "strict" };
@@ -980,7 +1011,7 @@ export function extractIR(schema: unknown): CompiledIR {
       case "catch": {
         assertNoUnsupportedChecks(def, path);
         if (typeof def.catchValue !== "function") {
-          throw new ZodDoCompileError(path, "malformed .catch() schema");
+          throw new ZodOptCompileError(path, "malformed .catch() schema");
         }
         const val = extractStaticFnConst(def.catchValue, path, ".catch()");
         return { kind: "catch", inner: visit(def.innerType, path), value: val };
@@ -1003,9 +1034,9 @@ export function extractIR(schema: unknown): CompiledIR {
 
       case "pipe": {
         assertNoUnsupportedChecks(def, path);
-        const outDef = (def.out as RawSchema | undefined)?._zod?.def;
+        const outDef = getRawSchemaDef(def.out);
         if (outDef?.type === "transform") {
-          throw new ZodDoCompileError(
+          throw new ZodOptCompileError(
             path,
             ".transform() closures cannot be compiled AOT; apply domain transformations after parse()",
           );
@@ -1018,16 +1049,16 @@ export function extractIR(schema: unknown): CompiledIR {
       }
 
       case "transform":
-        throw new ZodDoCompileError(
+        throw new ZodOptCompileError(
           path,
           ".transform() closures cannot be compiled AOT; apply domain transformations after parse()",
         );
 
       case "custom":
-        throw new ZodDoCompileError(path, "z.custom() predicate closures cannot be compiled AOT");
+        throw new ZodOptCompileError(path, "z.custom() predicate closures cannot be compiled AOT");
 
       default:
-        throw new ZodDoCompileError(path, `unsupported Zod v4 schema type '${def.type}'`);
+        throw new ZodOptCompileError(path, `unsupported Zod v4 schema type '${def.type}'`);
     }
   }
 
@@ -1035,7 +1066,7 @@ export function extractIR(schema: unknown): CompiledIR {
 
   const finalized: IRNode[] = nodes.map((n, idx) => {
     if (!n) {
-      throw new ZodDoCompileError("$", `internal compiler error: unresolved IR node ${idx}`);
+      throw new ZodOptCompileError("$", `internal compiler error: unresolved IR node ${idx}`);
     }
     return n;
   });

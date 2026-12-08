@@ -1,9 +1,9 @@
 /**
- * Shared TypeScript AST transform and build-time schema evaluator for zod-do plugins.
+ * Shared TypeScript AST transform and build-time schema evaluator for zod-opt plugins.
  *
  * Strategy:
  *  1. Parse source file with TypeScript's parser to find compile / compileJson /
- *     compileStringify calls imported from "zod-do" (or configured packageName).
+ *     compileStringify calls imported from "zod-opt" (or configured packageName).
  *  2. For each call site, compute the minimal transitive AST dependency slice needed
  *     to evaluate the schema argument — so files importing `cloudflare:workers` or
  *     DurableObject classes never fail during build-time evaluation.
@@ -26,12 +26,12 @@ import {
   type CompileTarget,
 } from "../compiler/index.ts";
 
-export interface ZodDoTransformOptions {
-  /** Package name to intercept macro imports from (default: "zod-do"). */
+export interface ZodOptTransformOptions {
+  /** Package name to intercept macro imports from (default: "zod-opt"). */
   readonly packageName?: string;
-  /** Runtime helper import specifier emitted in compiled modules (default: "zod-do/runtime"). */
+  /** Runtime helper import specifier emitted in compiled modules (default: "zod-opt/runtime"). */
   readonly runtimeSpecifier?: string;
-  /** Virtual module prefix for generated compiled modules (default: "virtual:zod-do/"). */
+  /** Virtual module prefix for generated compiled modules (default: "virtual:zod-opt/"). */
   readonly virtualPrefix?: string;
   /** Optional custom esbuild resolveDir / alias map. */
   readonly alias?: Record<string, string>;
@@ -130,10 +130,11 @@ function findMacroCalls(
       ) {
         target = MACRO_TARGETS[expr.name.text];
       }
-      if (target) {
+      const firstArg = node.arguments[0];
+      if (target && firstArg) {
         calls.push({
           callNode: node,
-          argNode: node.arguments[0]!,
+          argNode: firstArg,
           target,
         });
         return;
@@ -274,7 +275,8 @@ function buildEvaluationSlice(
   const visited = new Set<string>();
 
   while (worklist.length > 0) {
-    const name = worklist.pop()!;
+    const name = worklist.pop();
+    if (name === undefined) break;
     if (visited.has(name)) continue;
     visited.add(name);
 
@@ -328,7 +330,7 @@ async function evaluateSchemaSlice(
     .digest("hex")
     .slice(0, 16);
 
-  const outFile = join(tmpdir(), `zod-do-eval-${process.pid}-${hash}-${Date.now()}.mjs`);
+  const outFile = join(tmpdir(), `zod-opt-eval-${process.pid}-${hash}-${Date.now()}.mjs`);
 
   try {
     const result = await esbuild.build({
@@ -349,10 +351,13 @@ async function evaluateSchemaSlice(
 
     const js = result.outputFiles[0]?.text;
     if (!js) {
-      throw new Error("[zod-do] esbuild produced empty output while evaluating schema slice");
+      throw new Error("[zod-opt] esbuild produced empty output while evaluating schema slice");
     }
     await writeFile(outFile, js, "utf8");
-    const mod = (await import(pathToFileURL(outFile).href)) as { default: unknown };
+    const mod: unknown = await import(pathToFileURL(outFile).href);
+    if (typeof mod !== "object" || mod === null || !("default" in mod)) {
+      throw new Error("[zod-opt] evaluated schema slice had no default export");
+    }
     return mod.default;
   } finally {
     await rm(outFile, { force: true }).catch(() => {});
@@ -417,11 +422,11 @@ function applyTextEdits(source: string, edits: TextEdit[]): string {
 export async function transformSource(
   sourceText: string,
   filePath: string,
-  options: ZodDoTransformOptions = {},
+  options: ZodOptTransformOptions = {},
 ): Promise<TransformFileResult | null> {
-  const packageName = options.packageName ?? "zod-do";
-  const runtimeSpecifier = options.runtimeSpecifier ?? "zod-do/runtime";
-  const virtualPrefix = options.virtualPrefix ?? "virtual:zod-do/";
+  const packageName = options.packageName ?? "zod-opt";
+  const runtimeSpecifier = options.runtimeSpecifier ?? "zod-opt/runtime";
+  const virtualPrefix = options.virtualPrefix ?? "virtual:zod-opt/";
 
   // Fast pre-check: skip files that don't import from packageName
   if (!sourceText.includes(packageName)) return null;
@@ -448,17 +453,18 @@ export async function transformSource(
   const excludedSpans: Array<{ start: number; end: number }> = [];
   const candidatePruneNames = new Set<string>();
 
-  for (let i = 0; i < calls.length; i++) {
-    const call = calls[i]!;
-    const { sliceCode, usedTopLevelNames } = buildEvaluationSlice(
-      sf,
-      sourceText,
-      call.argNode,
-      bindings,
-    );
-    for (const name of usedTopLevelNames) candidatePruneNames.add(name);
+  const slices = calls.map((call) => {
+    const slice = buildEvaluationSlice(sf, sourceText, call.argNode, bindings);
+    for (const name of slice.usedTopLevelNames) candidatePruneNames.add(name);
+    return { call, sliceCode: slice.sliceCode };
+  });
 
-    const schema = await evaluateSchemaSlice(sliceCode, filePath, options.alias);
+  const schemas = await Promise.all(
+    slices.map(({ sliceCode }) => evaluateSchemaSlice(sliceCode, filePath, options.alias)),
+  );
+
+  for (const [i, { call }] of slices.entries()) {
+    const schema = schemas[i];
     const compiled = compileSchemaToCode(schema, {
       target: call.target,
       runtimeSpecifier,
@@ -471,7 +477,7 @@ export async function transformSource(
       .digest("hex")
       .slice(0, 14);
     const virtualId = `${virtualPrefix}${call.target}-${hash}.js`;
-    const localVar = `__zodDo_${i}`;
+    const localVar = `__zodOpt_${i}`;
 
     virtualModules.push({ id: virtualId, code: compiled.code });
     prependedImports.push(`import ${localVar} from ${JSON.stringify(virtualId)};`);
@@ -499,7 +505,8 @@ export async function transformSource(
           Boolean(ts.getModifiers(stmt)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword));
         if (hasExport) continue;
         if (stmt.declarationList.declarations.length !== 1) continue;
-        const decl = stmt.declarationList.declarations[0]!;
+        const decl = stmt.declarationList.declarations[0];
+        if (!decl) continue;
         if (!ts.isIdentifier(decl.name)) continue;
         const name = decl.name.text;
         if (candidatePruneNames.has(name) && !remaining.has(name)) {

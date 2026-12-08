@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { z } from "zod";
-import { ZodDoCompileError, compileSchemaToCode } from "../src/compiler/index.ts";
-import { ZodDoError, compile, compileJson, compileStringify } from "../src/index.ts";
+import { ZodOptCompileError, compileSchemaToCode } from "../src/compiler/index.ts";
+import { ZodOptError, compile, compileJson, compileStringify } from "../src/index.ts";
 import { buildCompiledJsonParser, buildCompiledParser } from "./helpers.ts";
 
-describe("zod-do compiler — primitives & formats", () => {
+describe("zod-opt compiler — primitives & formats", () => {
   test("string checks & formats", async () => {
     const S = z.strictObject({
       id: z.uuid(),
@@ -112,7 +112,7 @@ describe("zod-do compiler — primitives & formats", () => {
   });
 });
 
-describe("zod-do compiler — objects, containers, combinators", () => {
+describe("zod-opt compiler — objects, containers, combinators", () => {
   test("object modes: strip, strict (zero-copy), loose, catchall", async () => {
     const Strip = z.object({ a: z.string(), b: z.number().optional() });
     const Strict = z.strictObject({ a: z.string(), b: z.number().optional() });
@@ -137,7 +137,8 @@ describe("zod-do compiler — objects, containers, combinators", () => {
     const looseIn = { a: "x", extra: "keep" };
     expect(pLoose.parser.parse(looseIn)).toBe(looseIn); // zero-copy!
 
-    expect(pCatch.parser.parse({ a: "x", c: 1, d: 2 }) as unknown).toEqual({ a: "x", c: 1, d: 2 });
+    const catchOut: unknown = pCatch.parser.parse({ a: "x", c: 1, d: 2 });
+    expect(catchOut).toEqual({ a: "x", c: 1, d: 2 });
     expect(pCatch.parser.is({ a: "x", c: "bad" })).toBe(false);
   });
 
@@ -258,40 +259,40 @@ describe("zod-do compiler — objects, containers, combinators", () => {
 
     expect(parser.parse('{"op":"inc","by":5}')).toEqual({ op: "inc", by: 5 });
     expect(parser.safeParse("{bad json")).toMatchObject({ ok: false, path: "$" });
-    expect(() => parser.parse('{"op":"inc","by":"nope"}')).toThrow(ZodDoError);
+    expect(() => parser.parse('{"op":"inc","by":"nope"}')).toThrow(ZodOptError);
   });
 });
 
-describe("zod-do compiler — strict fail-fast build-time errors", () => {
+describe("zod-opt compiler — strict fail-fast build-time errors", () => {
   test("rejects .refine(), .transform(), z.custom(), dynamic defaults/catch, custom overwrite, stateful regex", () => {
     expect(() => compileSchemaToCode(z.string().refine((s) => s.length > 0), { target: "parser" })).toThrow(
-      ZodDoCompileError,
+      ZodOptCompileError,
     );
     expect(() => compileSchemaToCode(z.string().transform((s) => s.length), { target: "parser" })).toThrow(
-      ZodDoCompileError,
+      ZodOptCompileError,
     );
     expect(() => compileSchemaToCode(z.custom<string>((v) => typeof v === "string"), { target: "parser" })).toThrow(
-      ZodDoCompileError,
+      ZodOptCompileError,
     );
     expect(() =>
       compileSchemaToCode(z.number().default(() => Math.random()), { target: "parser" }),
-    ).toThrow(ZodDoCompileError);
+    ).toThrow(ZodOptCompileError);
     expect(() =>
       compileSchemaToCode(
         z.string().catch((ctx) => String(ctx.issues.length)),
         { target: "parser" },
       ),
-    ).toThrow(ZodDoCompileError);
+    ).toThrow(ZodOptCompileError);
     expect(() =>
       compileSchemaToCode(z.string().overwrite((s) => `${s}!`), { target: "parser" }),
-    ).toThrow(ZodDoCompileError);
+    ).toThrow(ZodOptCompileError);
     expect(() =>
       compileSchemaToCode(z.string().regex(/abc/g), { target: "parser" }),
-    ).toThrow(ZodDoCompileError);
+    ).toThrow(ZodOptCompileError);
   });
 });
 
-describe("zod-do dev-mode runtime wrapper (src/index.ts)", () => {
+describe("zod-opt dev-mode runtime wrapper (src/index.ts)", () => {
   test("delegates cleanly to Zod v4 in dev/test mode", () => {
     const S = z.strictObject({ name: z.string().min(2), count: z.int32() });
     const p = compile(S);

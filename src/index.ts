@@ -1,18 +1,18 @@
 /**
- * Public entry point for zod-do.
+ * Public entry point for zod-opt.
  *
  * In development and tests (when the build plugin is not active), these functions
  * delegate directly to your Zod v4 schema so you get full ZodError diagnostics
  * and instant HMR with zero build-time compilation overhead.
  *
- * In production builds (with zod-do/vite or zod-do/esbuild), calls to compile(),
+ * In production builds (with zod-opt/vite or zod-opt/esbuild), calls to compile(),
  * compileJson(), and compileStringify() are replaced ahead-of-time with specialized,
  * zero-eval, zero-zod JS functions.
  */
 
 import type { $ZodType, output as ZodOutput } from "zod/v4/core";
 import {
-  ZodDoError,
+  ZodOptError,
   type CompiledJsonParser,
   type CompiledParser,
   type ParseErr,
@@ -20,7 +20,7 @@ import {
   type ParseResult,
 } from "./runtime.ts";
 
-export { ZodDoError };
+export { ZodOptError };
 export type { CompiledJsonParser, CompiledParser, ParseErr, ParseOk, ParseResult };
 
 interface RuntimeZodSchema<T> {
@@ -68,10 +68,23 @@ function toParseErr(error: {
  * Compile a Zod v4 schema into an optimized parser ({ parse, safeParse, is }).
  *
  * - Dev / test: delegates to Zod v4 at runtime.
- * - Prod build (with zod-do plugin): compiled AOT to standalone JS; Zod is tree-shaken out.
+ * - Prod build (with zod-opt plugin): compiled AOT to standalone JS; Zod is tree-shaken out.
  */
+function isRuntimeZodSchema<T>(value: unknown): value is RuntimeZodSchema<T> {
+  if (typeof value !== "object" || value === null) return false;
+  return (
+    "parse" in value &&
+    typeof value.parse === "function" &&
+    "safeParse" in value &&
+    typeof value.safeParse === "function"
+  );
+}
+
 export function compile<S extends $ZodType>(schema: S): CompiledParser<ZodOutput<S>> {
-  const s = schema as unknown as RuntimeZodSchema<ZodOutput<S>>;
+  if (!isRuntimeZodSchema<ZodOutput<S>>(schema)) {
+    throw new ZodOptError("$", "expected a Zod v4 schema with parse() and safeParse()");
+  }
+  const s = schema;
   return {
     parse(input: unknown): ZodOutput<S> {
       return s.parse(input);
@@ -91,7 +104,7 @@ export function compile<S extends $ZodType>(schema: S): CompiledParser<ZodOutput
  * Compile a Zod v4 schema into a JSON string parser ({ parse, safeParse }).
  *
  * - Dev / test: JSON.parse + Zod v4 at runtime.
- * - Prod build (with zod-do plugin): JSON.parse + compiled AOT parser.
+ * - Prod build (with zod-opt plugin): JSON.parse + compiled AOT parser.
  */
 export function compileJson<S extends $ZodType>(schema: S): CompiledJsonParser<ZodOutput<S>> {
   const parser = compile(schema);
@@ -101,7 +114,7 @@ export function compileJson<S extends $ZodType>(schema: S): CompiledJsonParser<Z
       try {
         parsed = JSON.parse(json);
       } catch (err) {
-        throw new ZodDoError("$", err instanceof Error ? `invalid JSON: ${err.message}` : "invalid JSON", {
+        throw new ZodOptError("$", err instanceof Error ? `invalid JSON: ${err.message}` : "invalid JSON", {
           cause: err,
         });
       }
@@ -127,7 +140,7 @@ export function compileJson<S extends $ZodType>(schema: S): CompiledJsonParser<Z
  * Compile a Zod v4 schema into a fast specialized JSON stringifier.
  *
  * - Dev / test: delegates to JSON.stringify.
- * - Prod build (with zod-do plugin): emits schema-specialized string concatenation.
+ * - Prod build (with zod-opt plugin): emits schema-specialized string concatenation.
  */
 export function compileStringify<S extends $ZodType>(_schema: S): (value: ZodOutput<S>) => string {
   return (value: ZodOutput<S>): string => JSON.stringify(value);

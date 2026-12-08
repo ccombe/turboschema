@@ -3,7 +3,7 @@ import fc from "fast-check";
 import { z } from "zod";
 import { buildCompiledStringifier } from "./helpers.ts";
 
-describe("zod-do compiled stringifier parity vs JSON.stringify", () => {
+describe("zod-opt compiled stringifier parity vs JSON.stringify", () => {
   test("fixed-shape object, optional keys, arrays, tuples, records, escaped strings", async () => {
     const Schema = z.strictObject({
       id: z.string(),

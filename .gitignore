@@ -1,5 +1,5 @@
 node_modules/
 dist/
-.zod-do-cache/
+.zod-opt-cache/
 *.tsbuildinfo
 .DS_Store

@@ -1,0 +1,80 @@
+// Soundness of the fixed-point mutates[] zero-copy purity analysis.
+//
+// Strict objects and arrays skip allocation and return their input reference
+// directly when mutates[id] is false. For this to be sound, any container that
+// transitively reaches an intrinsically mutating node (such as strip, default,
+// coerce, or readonly) across nested containers or z.lazy() cycles MUST have
+// mutates[id] == true once the analysis finishes.
+//
+// Code: src/compiler/extract.ts (computeMutates).
+
+const FIXPOINT: Bool;
+
+// 3-node chain with a cycle: 0 -> 1 -> 2 -> 0, where node 2 is intrinsically mutating.
+struct State {
+    m0: Bool,
+    m1: Bool,
+    m2: Bool,
+    passes: Int,
+    done: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            m0: false,
+            m1: false,
+            m2: true,
+            passes: 0,
+            done: false,
+        }
+    }
+
+    // One forward sweep updating node 0 from node 1, then node 1 from node 2.
+    action sweep(self) -> State {
+        require !self.done;
+        let next_m0 = self.m0 || self.m1;
+        let next_m1 = self.m1 || self.m2;
+        let changed = next_m0 != self.m0 || next_m1 != self.m1;
+        let finished = if FIXPOINT { !changed } else { true };
+        Self {
+            ..self,
+            m0: next_m0,
+            m1: next_m1,
+            passes: self.passes + 1,
+            done: finished,
+        }
+    }
+
+    action next(self) -> State {
+        self.sweep()
+    }
+
+    // Once converged, node 0 (which transitively reaches mutating node 2) must
+    // be marked mutating so zero-copy validation is never emitted unsoundly.
+    fn sound_zero_copy(self) -> Bool {
+        !self.done || (self.m0 && self.m1 && self.m2)
+    }
+
+    // Bounded termination: fixed-point converges in at most 3 passes for 3 nodes.
+    fn bounded_passes(self) -> Bool {
+        self.passes <= 3
+    }
+}
+
+model fixed {
+    const FIXPOINT = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::sound_zero_copy, State::bounded_passes];
+    deadlock = false;
+}
+
+model single_pass_bug {
+    const FIXPOINT = false;
+    init = State::init;
+    next = State::next;
+    invariants = [State::sound_zero_copy];
+    deadlock = false;
+    expect = invariant;
+}

@@ -5,15 +5,15 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import * as esbuild from "esbuild";
 import { build as viteBuild } from "vite";
-import { zodDoEsbuild } from "../src/plugins/esbuild.ts";
-import { zodDo } from "../src/plugins/vite.ts";
+import { zodOptEsbuild } from "../src/plugins/esbuild.ts";
+import { zodOpt } from "../src/plugins/vite.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
 const RUNTIME_ENTRY = resolve(REPO_ROOT, "src/runtime.ts");
 const PACKAGE_ENTRY = resolve(REPO_ROOT, "src/index.ts");
 
 async function createDoFixture(): Promise<{ dir: string; entry: string }> {
-  const dir = await mkdtemp(join(tmpdir(), "zod-do-fixture-"));
+  const dir = await mkdtemp(join(tmpdir(), "zod-opt-fixture-"));
 
   const schemasTs = `
 import { z } from "zod";
@@ -42,7 +42,7 @@ export const ClientMessage = z.discriminatedUnion("type", [JoinMessage, CursorMe
   const workerTs = `
 import { DurableObject } from "cloudflare:workers";
 import { z } from "zod";
-import { compile, compileJson, compileStringify } from "zod-do";
+import { compile, compileJson, compileStringify } from "zod-opt";
 import { ClientMessage } from "./schemas.ts";
 
 const LocalPing = z.strictObject({
@@ -66,6 +66,30 @@ export class RoomDO extends DurableObject {
   return { dir, entry: join(dir, "worker.ts") };
 }
 
+interface BundledWorkerExports {
+  parseClient: {
+    parse(x: unknown): unknown;
+    safeParse(x: unknown): { ok: boolean; value?: unknown; path?: string };
+    is(x: unknown): boolean;
+  };
+  parsePingJson: {
+    parse(s: string): unknown;
+    safeParse(s: string): { ok: boolean; value?: unknown; path?: string };
+  };
+  stringifyClient: (v: unknown) => string;
+}
+
+function isBundledWorkerExports(v: unknown): v is BundledWorkerExports {
+  return (
+    typeof v === "object" &&
+    v !== null &&
+    "parseClient" in v &&
+    "parsePingJson" in v &&
+    "stringifyClient" in v &&
+    typeof v.stringifyClient === "function"
+  );
+}
+
 function assertCleanProdBundle(bundleCode: string): void {
   // Zero runtime Zod in bundle
   expect(bundleCode).not.toContain("$ZodType");
@@ -76,7 +100,7 @@ function assertCleanProdBundle(bundleCode: string): void {
   expect(bundleCode).not.toMatch(/\beval\s*\(/);
 }
 
-describe("zod-do build plugins — end-to-end Durable Object bundling", () => {
+describe("zod-opt build plugins — end-to-end Durable Object bundling", () => {
   test("esbuild plugin compiles schemas, strips zod completely, and works with cloudflare:workers", async () => {
     const { dir, entry } = await createDoFixture();
     try {
@@ -90,38 +114,32 @@ describe("zod-do build plugins — end-to-end Durable Object bundling", () => {
         write: false,
         minify: false,
         alias: {
-          "zod-do": PACKAGE_ENTRY,
-          "zod-do/runtime": RUNTIME_ENTRY,
+          "zod-opt": PACKAGE_ENTRY,
+          "zod-opt/runtime": RUNTIME_ENTRY,
         },
         plugins: [
-          zodDoEsbuild({
+          zodOptEsbuild({
             runtimeSpecifier: RUNTIME_ENTRY,
           }),
         ],
       });
 
-      const bundleCode = result.outputFiles[0]!.text;
+      const firstOut = result.outputFiles[0];
+      if (!firstOut) throw new Error("esbuild produced no output");
+      const bundleCode = firstOut.text;
       assertCleanProdBundle(bundleCode);
 
-      // Stub cloudflare:workers only to execute the bundled exports in Bun test
       const runnable = bundleCode.replace(
         /import\s*\{\s*DurableObject\s*\}\s*from\s*["']cloudflare:workers["'];?/,
         "class DurableObject {}",
       );
       const outPath = join(dir, "bundle-esbuild.mjs");
       await writeFile(outPath, runnable, "utf8");
-      const mod = (await import(pathToFileURL(outPath).href)) as {
-        parseClient: {
-          parse(x: unknown): unknown;
-          safeParse(x: unknown): { ok: boolean; value?: unknown; path?: string };
-          is(x: unknown): boolean;
-        };
-        parsePingJson: {
-          parse(s: string): unknown;
-          safeParse(s: string): { ok: boolean; value?: unknown; path?: string };
-        };
-        stringifyClient: (v: unknown) => string;
-      };
+      const rawMod: unknown = await import(pathToFileURL(outPath).href);
+      if (!isBundledWorkerExports(rawMod)) {
+        throw new Error("esbuild bundle missing expected exports");
+      }
+      const mod = rawMod;
 
       const validJoin = {
         v: 1,
@@ -150,7 +168,7 @@ describe("zod-do build plugins — end-to-end Durable Object bundling", () => {
   });
 
   test("Vite 8 plugin compiles schemas on build, drops zod, and leaves dev on Zod v4", async () => {
-    const plugin = zodDo();
+    const plugin = zodOpt();
     expect(plugin.apply).toBe("build"); // dev stays on Zod v4 by default!
 
     const { dir, entry } = await createDoFixture();
@@ -161,12 +179,12 @@ describe("zod-do build plugins — end-to-end Durable Object bundling", () => {
         logLevel: "silent",
         resolve: {
           alias: {
-            "zod-do/runtime": RUNTIME_ENTRY,
-            "zod-do": PACKAGE_ENTRY,
+            "zod-opt/runtime": RUNTIME_ENTRY,
+            "zod-opt": PACKAGE_ENTRY,
           },
         },
         plugins: [
-          zodDo({
+          zodOpt({
             runtimeSpecifier: RUNTIME_ENTRY,
           }),
         ],
@@ -202,11 +220,11 @@ describe("zod-do build plugins — end-to-end Durable Object bundling", () => {
       );
       const outPath = join(dir, "bundle-vite.mjs");
       await writeFile(outPath, runnable, "utf8");
-      const mod = (await import(pathToFileURL(outPath).href)) as {
-        parseClient: { parse(x: unknown): unknown; is(x: unknown): boolean };
-        parsePingJson: { parse(s: string): unknown };
-        stringifyClient: (v: unknown) => string;
-      };
+      const rawMod: unknown = await import(pathToFileURL(outPath).href);
+      if (!isBundledWorkerExports(rawMod)) {
+        throw new Error("vite bundle missing expected exports");
+      }
+      const mod = rawMod;
 
       const msg = { type: "cursor", x: 5, y: 9 };
       expect(mod.parseClient.parse(msg)).toBe(msg);

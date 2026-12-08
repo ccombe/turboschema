@@ -1,5 +1,5 @@
 /**
- * Minimal zero-dependency runtime imported by zod-do compiled modules in production.
+ * Minimal zero-dependency runtime imported by zod-opt compiled modules in production.
  * Every export is tree-shakeable: bundles only include helpers actually used by compiled schemas.
  */
 
@@ -16,7 +16,7 @@ export type ParseErr = {
 export type ParseResult<T> = ParseOk<T> | ParseErr;
 
 export interface CompiledParser<T> {
-  /** Parse and validate input; throws ZodDoError on failure (or ZodError in dev mode). */
+  /** Parse and validate input; throws ZodOptError on failure (or ZodError in dev mode). */
   parse(input: unknown): T;
   /** Parse and validate input without throwing. */
   safeParse(input: unknown): ParseResult<T>;
@@ -31,13 +31,13 @@ export interface CompiledJsonParser<T> {
   safeParse(json: string): ParseResult<T>;
 }
 
-export class ZodDoError extends Error {
+export class ZodOptError extends Error {
   readonly path: string;
   readonly reason: string;
 
   constructor(path: string, reason: string, options?: ErrorOptions) {
     super(`${path}: ${reason}`, options);
-    this.name = "ZodDoError";
+    this.name = "ZodOptError";
     this.path = path;
     this.reason = reason;
   }
@@ -48,7 +48,7 @@ export class ZodDoError extends Error {
  * Happy paths allocate zero wrapper objects and zero path strings; the failure
  * path is assembled lazily while unwinding the call stack on error.
  */
-export const _ERR: unique symbol = Symbol("zod-do.err");
+export const _ERR: unique symbol = Symbol("zod-opt.err");
 export let _errPath = "";
 export let _errMsg = "";
 
@@ -173,9 +173,15 @@ export function _mergeValues(a: unknown, b: unknown): unknown {
       return out;
     }
     if (!Array.isArray(a) && !Array.isArray(b)) {
-      const out: Record<string, unknown> = { ...(a as Record<string, unknown>) };
-      for (const key of Object.keys(b as Record<string, unknown>)) {
-        const bv = (b as Record<string, unknown>)[key];
+      const out: Record<string, unknown> = {};
+      for (const [key, av] of Object.entries(a)) {
+        if (key === "__proto__") {
+          Object.defineProperty(out, key, { value: av, enumerable: true, configurable: true, writable: true });
+        } else {
+          out[key] = av;
+        }
+      }
+      for (const [key, bv] of Object.entries(b)) {
         if (Object.hasOwn(out, key)) {
           const m = _mergeValues(out[key], bv);
           if (m === _ERR) return _ERR;

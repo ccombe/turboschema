@@ -9,7 +9,7 @@
 import type { CompiledIR, IRNode, NodeId } from "./ir.ts";
 
 export interface EmitStringifyOptions {
-  /** Import specifier for zod-do runtime helpers (default: "zod-do/runtime"). */
+  /** Import specifier for zod-opt runtime helpers (default: "zod-opt/runtime"). */
   readonly runtimeSpecifier?: string;
 }
 
@@ -27,7 +27,8 @@ function jsPropAccess(objExpr: string, key: string): string {
 function canBeUndefined(nodes: ReadonlyArray<IRNode>, id: NodeId, visited = new Set<NodeId>()): boolean {
   if (visited.has(id)) return true;
   visited.add(id);
-  const n = nodes[id]!;
+  const n = nodes[id];
+  if (!n) return true;
   switch (n.kind) {
     case "optional":
     case "undefined":
@@ -48,7 +49,8 @@ function canBeUndefined(nodes: ReadonlyArray<IRNode>, id: NodeId, visited = new 
 }
 
 function emitInlineExpr(nodes: ReadonlyArray<IRNode>, id: NodeId, expr: string, usedStr: () => void): string {
-  const n = nodes[id]!;
+  const n = nodes[id];
+  if (!n) return `s_${id}(${expr})`;
   switch (n.kind) {
     case "string":
       usedStr();
@@ -88,7 +90,7 @@ function emitInlineExpr(nodes: ReadonlyArray<IRNode>, id: NodeId, expr: string, 
 }
 
 export function emitStringifierModule(ir: CompiledIR, options: EmitStringifyOptions = {}): string {
-  const runtimeSpecifier = options.runtimeSpecifier ?? "zod-do/runtime";
+  const runtimeSpecifier = options.runtimeSpecifier ?? "zod-opt/runtime";
   let usesStr = false;
   const markStr = () => {
     usesStr = true;
@@ -96,8 +98,7 @@ export function emitStringifierModule(ir: CompiledIR, options: EmitStringifyOpti
 
   const fns: string[] = [];
 
-  for (let id = 0; id < ir.nodes.length; id++) {
-    const node = ir.nodes[id]!;
+  for (const [id, node] of ir.nodes.entries()) {
     const lines: string[] = [`function s_${id}(v) {`];
 
     switch (node.kind) {
@@ -162,8 +163,8 @@ export function emitStringifierModule(ir: CompiledIR, options: EmitStringifyOpti
             const keyPrefix = jsString(JSON.stringify(p.key) + ":");
             const maybeUndef = canBeUndefined(ir.nodes, p.schema);
             if (maybeUndef) {
-              const innerNode = ir.nodes[p.schema]!;
-              const targetId = innerNode.kind === "optional" ? innerNode.inner : p.schema;
+              const innerNode = ir.nodes[p.schema];
+              const targetId = innerNode?.kind === "optional" ? innerNode.inner : p.schema;
               const valExpr = emitInlineExpr(ir.nodes, targetId, "_fv", markStr);
               lines.push(`  { const _fv = ${access}; if (_fv !== undefined) { _s += _sep + ${keyPrefix} + ${valExpr}; _sep = ","; } }`);
             } else {

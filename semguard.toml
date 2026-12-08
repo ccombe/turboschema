@@ -1,0 +1,13 @@
+# semguard: rules over this program's graph. See https://semguard.leostera.dev.
+
+[project]
+
+[files]
+exclude = []
+
+[rules]
+packs = ["typescript", "structure", "spock", "json", "toml", "datalog"]
+dir = ".semguard/rules"
+warn = []
+deny = []
+off = []

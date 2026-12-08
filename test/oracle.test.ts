@@ -1,7 +1,7 @@
 /**
  * Differential oracle test suite:
  * Generates thousands of random, boundary, and adversarial inputs with fast-check
- * and asserts that zod-do compiled parsers produce IDENTICAL accept/reject decisions
+ * and asserts that zod-opt compiled parsers produce IDENTICAL accept/reject decisions
  * and IDENTICAL parsed outputs to live Zod v4.
  */
 

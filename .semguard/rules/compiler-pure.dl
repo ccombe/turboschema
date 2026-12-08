@@ -1,0 +1,3 @@
+% Pure compiler (`src/compiler/`) must never depend on bundler plugins,
+% TypeScript's AST parser, or runtime Zod.
+ts:import(File, _, Specifier, _, Line), matchesRegex(File, "(^|/)src/compiler/"), matchesRegex(Specifier, "^(vite|esbuild|typescript|zod$|zod/|\\.\\./plugins/)")

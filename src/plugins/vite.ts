@@ -1,29 +1,29 @@
 /**
- * Vite plugin for zod-do (compatible with @cloudflare/vite-plugin and Vite 6/7/8).
+ * Vite plugin for zod-opt (compatible with @cloudflare/vite-plugin and Vite 6/7/8).
  *
  * By default, only activates during production builds (apply: "build"), so
  * development and tests continue using runtime Zod v4 with full ZodError messages.
  */
 
 import type { Plugin } from "vite";
-import { transformSource, type ZodDoTransformOptions } from "./transform.ts";
+import { transformSource, type ZodOptTransformOptions } from "./transform.ts";
 
-export interface ZodDoViteOptions extends ZodDoTransformOptions {
+export interface ZodOptViteOptions extends ZodOptTransformOptions {
   /** Also compile schemas during `vite dev` (default: false — dev stays on Zod v4). */
   readonly dev?: boolean;
   /** File extensions to transform (default: /\.[cm]?[jt]sx?$/). */
   readonly include?: RegExp;
 }
 
-const VIRTUAL_PREFIX = "virtual:zod-do/";
+const VIRTUAL_PREFIX = "virtual:zod-opt/";
 const RESOLVED_PREFIX = "\0" + VIRTUAL_PREFIX;
 
-export function zodDo(options: ZodDoViteOptions = {}): Plugin {
+export function zodOpt(options: ZodOptViteOptions = {}): Plugin {
   const include = options.include ?? /\.[cm]?[jt]sx?$/;
   const virtualModules = new Map<string, string>();
 
   return {
-    name: "zod-do",
+    name: "zod-opt",
     enforce: "pre",
     ...(options.dev ? {} : { apply: "build" as const }),
 
@@ -43,7 +43,8 @@ export function zodDo(options: ZodDoViteOptions = {}): Plugin {
     },
 
     async transform(code, id) {
-      const cleanId = id.split("?")[0]!;
+      const qIdx = id.indexOf("?");
+      const cleanId = qIdx === -1 ? id : id.slice(0, qIdx);
       if (!include.test(cleanId)) return null;
       if (cleanId.includes("node_modules")) return null;
 
@@ -62,4 +63,4 @@ export function zodDo(options: ZodDoViteOptions = {}): Plugin {
   };
 }
 
-export default zodDo;
+export default zodOpt;

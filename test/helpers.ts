@@ -10,15 +10,47 @@ import type { CompiledJsonParser, CompiledParser } from "../src/runtime.ts";
 const RUNTIME_URL = pathToFileURL(resolve(import.meta.dir, "../src/runtime.ts")).href;
 let seq = 0;
 
-async function loadEmittedModule<T>(code: string): Promise<T> {
+async function loadDefaultExport(code: string): Promise<unknown> {
   const hash = createHash("sha256").update(code).digest("hex").slice(0, 12);
-  const file = join(tmpdir(), `zod-do-test-${process.pid}-${++seq}-${hash}.mjs`);
+  const file = join(tmpdir(), `zod-opt-test-${process.pid}-${++seq}-${hash}.mjs`);
   await writeFile(file, code, "utf8");
   try {
-    return (await import(pathToFileURL(file).href)) as T;
+    const mod: unknown = await import(pathToFileURL(file).href);
+    if (typeof mod !== "object" || mod === null || !("default" in mod)) {
+      throw new Error("emitted module missing default export");
+    }
+    return mod.default;
   } finally {
     await rm(file, { force: true }).catch(() => {});
   }
+}
+
+function isCompiledParser<T>(v: unknown): v is CompiledParser<T> {
+  return (
+    typeof v === "object" &&
+    v !== null &&
+    "parse" in v &&
+    typeof v.parse === "function" &&
+    "safeParse" in v &&
+    typeof v.safeParse === "function" &&
+    "is" in v &&
+    typeof v.is === "function"
+  );
+}
+
+function isCompiledJsonParser<T>(v: unknown): v is CompiledJsonParser<T> {
+  return (
+    typeof v === "object" &&
+    v !== null &&
+    "parse" in v &&
+    typeof v.parse === "function" &&
+    "safeParse" in v &&
+    typeof v.safeParse === "function"
+  );
+}
+
+function isStringifier<T>(v: unknown): v is (val: T) => string {
+  return typeof v === "function";
 }
 
 export async function buildCompiledParser<S extends $ZodType>(
@@ -28,8 +60,11 @@ export async function buildCompiledParser<S extends $ZodType>(
     target: "parser",
     runtimeSpecifier: RUNTIME_URL,
   });
-  const mod = await loadEmittedModule<{ default: CompiledParser<ZodOutput<S>> }>(code);
-  return { parser: mod.default, code };
+  const exported = await loadDefaultExport(code);
+  if (!isCompiledParser<ZodOutput<S>>(exported)) {
+    throw new Error("emitted module default export is not a CompiledParser");
+  }
+  return { parser: exported, code };
 }
 
 export async function buildCompiledJsonParser<S extends $ZodType>(
@@ -39,8 +74,11 @@ export async function buildCompiledJsonParser<S extends $ZodType>(
     target: "json",
     runtimeSpecifier: RUNTIME_URL,
   });
-  const mod = await loadEmittedModule<{ default: CompiledJsonParser<ZodOutput<S>> }>(code);
-  return { parser: mod.default, code };
+  const exported = await loadDefaultExport(code);
+  if (!isCompiledJsonParser<ZodOutput<S>>(exported)) {
+    throw new Error("emitted module default export is not a CompiledJsonParser");
+  }
+  return { parser: exported, code };
 }
 
 export async function buildCompiledStringifier<S extends $ZodType>(
@@ -50,6 +88,9 @@ export async function buildCompiledStringifier<S extends $ZodType>(
     target: "stringify",
     runtimeSpecifier: RUNTIME_URL,
   });
-  const mod = await loadEmittedModule<{ default: (v: ZodOutput<S>) => string }>(code);
-  return { stringify: mod.default, code };
+  const exported = await loadDefaultExport(code);
+  if (!isStringifier<ZodOutput<S>>(exported)) {
+    throw new Error("emitted module default export is not a stringifier function");
+  }
+  return { stringify: exported, code };
 }

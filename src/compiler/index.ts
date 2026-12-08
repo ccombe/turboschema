@@ -1,14 +1,14 @@
 /**
- * Compiler entry point for zod-do.
+ * Compiler entry point for zod-opt.
  */
 
 import { emitParserModule, type EmitParseOptions } from "./emit-parse.ts";
 import { emitStringifierModule, type EmitStringifyOptions } from "./emit-stringify.ts";
 import { extractIR } from "./extract.ts";
-import { ZodDoCompileError, type CompiledIR } from "./ir.ts";
+import { ZodOptCompileError, type CompiledIR } from "./ir.ts";
 
 export {
-  ZodDoCompileError,
+  ZodOptCompileError,
   emitParserModule,
   emitStringifierModule,
   extractIR,
@@ -34,7 +34,7 @@ export function compileSchemaToCode(
   options: CompileToCodeOptions,
 ): CompiledModuleOutput {
   const ir = extractIR(schema);
-  const runtimeSpecifier = options.runtimeSpecifier ?? "zod-do/runtime";
+  const runtimeSpecifier = options.runtimeSpecifier ?? "zod-opt/runtime";
   if (options.target === "stringify") {
     return { ir, code: emitStringifierModule(ir, { runtimeSpecifier }) };
   }

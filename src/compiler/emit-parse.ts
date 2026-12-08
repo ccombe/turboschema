@@ -22,7 +22,7 @@ import type {
 } from "./ir.ts";
 
 export interface EmitParseOptions {
-  /** Import specifier for zod-do runtime helpers (default: "zod-do/runtime"). */
+  /** Import specifier for zod-opt runtime helpers (default: "zod-opt/runtime"). */
   readonly runtimeSpecifier?: string;
   /** Target export kind: "parser" (compile) or "json" (compileJson). */
   readonly kind?: "parser" | "json";
@@ -90,9 +90,9 @@ function jsRegexLiteral(spec: RegexSpec): string {
   let escaped = "";
   let inClass = false;
   for (let i = 0; i < spec.source.length; i++) {
-    const ch = spec.source[i]!;
+    const ch = spec.source.charAt(i);
     if (ch === "\\" && i + 1 < spec.source.length) {
-      escaped += ch + spec.source[i + 1]!;
+      escaped += ch + spec.source.charAt(i + 1);
       i++;
       continue;
     }
@@ -114,7 +114,7 @@ class ParseEmitter {
     "_errPath",
     "_errMsg",
     "_fail",
-    "ZodDoError",
+    "ZodOptError",
   ]);
   private readonly regexes = new Map<string, string>();
   private readonly valueSets = new Map<string, string>();
@@ -348,7 +348,7 @@ class ParseEmitter {
   }
 
   private emitNodeFn(id: NodeId, node: IRNode): string {
-    const mut = this.ir.mutates[id]!;
+    const mut = this.ir.mutates[id] === true;
     const lines: string[] = [`function p_${id}(v) {`];
 
     switch (node.kind) {
@@ -476,8 +476,7 @@ class ParseEmitter {
           this.useProp();
         }
 
-        for (let i = 0; i < node.properties.length; i++) {
-          const prop = node.properties[i]!;
+        for (const prop of node.properties) {
           const keyLit = jsString(prop.key);
           const segLit = jsString(`.${prop.key}`);
           const readExpr = jsPropAccess("v", prop.key);
@@ -501,9 +500,7 @@ class ParseEmitter {
         }
 
         if (node.mode.kind === "strict") {
-          lines.push(`  let _tn = 0;`);
-          lines.push(`  for (const _k in v) if (Object.hasOwn(v, _k)) _tn++;`);
-          lines.push(`  if (_tn !== _kn) return _fail("unrecognized keys");`);
+          lines.push(`  if (Object.keys(v).length !== _kn) return _fail("unrecognized keys");`);
         } else if (node.mode.kind === "loose" && needsOutputObj) {
           const ks = this.addKeySet(node.properties.map((pr) => pr.key));
           lines.push(`  for (const _k in v) {`);
@@ -561,7 +558,9 @@ class ParseEmitter {
         if (mut) {
           lines.push(`  const _out = new Array(v.length);`);
           for (let i = 0; i < node.items.length; i++) {
-            lines.push(`  { const _r = p_${node.items[i]!}(v[${i}]); if (_r === _ERR) return _prop("[${i}]"); _out[${i}] = _r; }`);
+            const itemId = node.items[i];
+            if (itemId === undefined) continue;
+            lines.push(`  { const _r = p_${itemId}(v[${i}]); if (_r === _ERR) return _prop("[${i}]"); _out[${i}] = _r; }`);
           }
           if (node.rest !== null) {
             lines.push(`  for (let _i = ${node.items.length}; _i < v.length; _i++) {`);
@@ -573,7 +572,9 @@ class ParseEmitter {
           lines.push(`  return _out;`);
         } else {
           for (let i = 0; i < node.items.length; i++) {
-            lines.push(`  if (p_${node.items[i]!}(v[${i}]) === _ERR) return _prop("[${i}]");`);
+            const itemId = node.items[i];
+            if (itemId === undefined) continue;
+            lines.push(`  if (p_${itemId}(v[${i}]) === _ERR) return _prop("[${i}]");`);
           }
           if (node.rest !== null) {
             lines.push(`  for (let _i = ${node.items.length}; _i < v.length; _i++) {`);
@@ -748,16 +749,16 @@ class ParseEmitter {
   }
 
   emit(options: EmitParseOptions): string {
-    const runtimeSpecifier = options.runtimeSpecifier ?? "zod-do/runtime";
+    const runtimeSpecifier = options.runtimeSpecifier ?? "zod-opt/runtime";
     const kind = options.kind ?? "parser";
 
     const fnBodies: string[] = [];
-    for (let i = 0; i < this.ir.nodes.length; i++) {
-      fnBodies.push(this.emitNodeFn(i, this.ir.nodes[i]!));
+    for (const [i, node] of this.ir.nodes.entries()) {
+      fnBodies.push(this.emitNodeFn(i, node));
     }
 
     const header: string[] = [
-      `import { ${Array.from(this.runtimeImports).sort().join(", ")} } from ${jsString(runtimeSpecifier)};`,
+      `import { ${Array.from(this.runtimeImports).sort((a, b) => a.localeCompare(b)).join(", ")} } from ${jsString(runtimeSpecifier)};`,
     ];
 
     for (const [literal, name] of this.regexes) {
@@ -779,10 +780,10 @@ class ParseEmitter {
   try {
     _parsed = JSON.parse(json);
   } catch (err) {
-    throw new ZodDoError("$", err instanceof Error ? "invalid JSON: " + err.message : "invalid JSON", { cause: err });
+    throw new ZodOptError("$", err instanceof Error ? "invalid JSON: " + err.message : "invalid JSON", { cause: err });
   }
   const _r = ${rootCall}(_parsed);
-  if (_r === _ERR) throw new ZodDoError("$" + _errPath, _errMsg);
+  if (_r === _ERR) throw new ZodOptError("$" + _errPath, _errMsg);
   return _r;
 }
 
@@ -801,7 +802,7 @@ export default { parse, safeParse };`;
     } else {
       exportsBlock = `export function parse(v) {
   const _r = ${rootCall}(v);
-  if (_r === _ERR) throw new ZodDoError("$" + _errPath, _errMsg);
+  if (_r === _ERR) throw new ZodOptError("$" + _errPath, _errMsg);
   return _r;
 }
 

@@ -1,18 +1,18 @@
 /**
- * esbuild plugin for zod-do (for standalone esbuild or custom Wrangler build pipelines).
+ * esbuild plugin for zod-opt (for standalone esbuild or custom Wrangler build pipelines).
  */
 
 import { readFile } from "node:fs/promises";
 import type { Loader, Plugin } from "esbuild";
-import { transformSource, type ZodDoTransformOptions } from "./transform.ts";
+import { transformSource, type ZodOptTransformOptions } from "./transform.ts";
 
-export interface ZodDoEsbuildOptions extends ZodDoTransformOptions {
+export interface ZodOptEsbuildOptions extends ZodOptTransformOptions {
   /** File filter regex (default: /\.[cm]?[jt]sx?$/). */
   readonly filter?: RegExp;
 }
 
-const VIRTUAL_PREFIX = "virtual:zod-do/";
-const VIRTUAL_NS = "zod-do-virtual";
+const VIRTUAL_PREFIX = "virtual:zod-opt/";
+const VIRTUAL_NS = "zod-opt-virtual";
 
 function loaderForPath(filePath: string): Loader {
   if (filePath.endsWith(".tsx")) return "tsx";
@@ -23,15 +23,15 @@ function loaderForPath(filePath: string): Loader {
   return "js";
 }
 
-export function zodDoEsbuild(options: ZodDoEsbuildOptions = {}): Plugin {
+export function zodOptEsbuild(options: ZodOptEsbuildOptions = {}): Plugin {
   const filter = options.filter ?? /\.[cm]?[jt]sx?$/;
   const virtualModules = new Map<string, string>();
   const resolveDirs = new Map<string, string>();
 
   return {
-    name: "zod-do",
+    name: "zod-opt",
     setup(build) {
-      build.onResolve({ filter: /^virtual:zod-do\// }, (args) => {
+      build.onResolve({ filter: /^virtual:zod-opt\// }, (args) => {
         resolveDirs.set(args.path, args.resolveDir);
         return { path: args.path, namespace: VIRTUAL_NS };
       });
@@ -39,7 +39,7 @@ export function zodDoEsbuild(options: ZodDoEsbuildOptions = {}): Plugin {
       build.onLoad({ filter: /.*/, namespace: VIRTUAL_NS }, (args) => {
         const contents = virtualModules.get(args.path);
         if (contents === undefined) {
-          return { errors: [{ text: `[zod-do] missing virtual module ${args.path}` }] };
+          return { errors: [{ text: `[zod-opt] missing virtual module ${args.path}` }] };
         }
         return {
           contents,
@@ -70,4 +70,4 @@ export function zodDoEsbuild(options: ZodDoEsbuildOptions = {}): Plugin {
   };
 }
 
-export default zodDoEsbuild;
+export default zodOptEsbuild;

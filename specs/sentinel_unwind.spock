@@ -1,0 +1,128 @@
+// Sentinel error-path unwinding across nested parses and union backtracking.
+//
+// zod-opt avoids allocating wrapper objects or path strings on valid inputs by
+// sharing a single module-level (_errPath, _errMsg) slot across synchronous
+// calls and unwinding path segments with _prop() only on failure.
+//
+// Invariant: whenever a top-level parse finishes in Failed, the recorded path
+// length equals the true failure depth (never polluted by a previous parse or
+// an earlier failing union branch).
+//
+// Code: src/runtime.ts (_fail, _prop), src/compiler/emit-parse.ts.
+
+const RESET_ON_FAIL: Bool;
+
+type Phase = | Idle | InUnionFirst | InUnionSecond | Unwinding | Succeeded | Failed
+
+struct State {
+    phase: Phase,
+    err_depth: Int,
+    expected_depth: Int,
+    runs: Int,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            phase: Idle,
+            err_depth: 0,
+            expected_depth: 0,
+            runs: 0,
+        }
+    }
+
+    // Start a parse at a union node whose first branch fails at depth 1.
+    action start_union_fail_first(self) -> State {
+        require self.phase == Idle && self.runs < 2;
+        let base = if RESET_ON_FAIL { 0 } else { self.err_depth };
+        Self {
+            ..self,
+            phase: InUnionFirst,
+            err_depth: base + 1,
+            expected_depth: 0,
+        }
+    }
+
+    // Union branch 1 failed; try branch 2 and succeed.
+    action union_second_succeeds(self) -> State {
+        require self.phase == InUnionFirst;
+        Self {
+            ..self,
+            phase: Succeeded,
+            expected_depth: 0,
+            runs: self.runs + 1,
+        }
+    }
+
+    // Union branch 1 failed; branch 2 also fails at depth 0 (union-level _fail).
+    action union_second_fails(self) -> State {
+        require self.phase == InUnionFirst;
+        let base = if RESET_ON_FAIL { 0 } else { self.err_depth };
+        Self {
+            ..self,
+            phase: InUnionSecond,
+            err_depth: base,
+            expected_depth: 0,
+        }
+    }
+
+    // Caller of the failing union unwinds one parent field via _prop(".field").
+    action unwind_parent(self) -> State {
+        require self.phase == InUnionSecond;
+        Self {
+            ..self,
+            phase: Unwinding,
+            err_depth: self.err_depth + 1,
+            expected_depth: self.expected_depth + 1,
+        }
+    }
+
+    // Finish unwinding and report the failure to the caller.
+    action finish_failed(self) -> State {
+        require self.phase == Unwinding;
+        Self {
+            ..self,
+            phase: Failed,
+            runs: self.runs + 1,
+        }
+    }
+
+    // Start a fresh top-level parse after a previous call finished.
+    action next_parse(self) -> State {
+        require (self.phase == Succeeded || self.phase == Failed) && self.runs < 2;
+        Self { ..self, phase: Idle, expected_depth: 0 }
+    }
+
+    action next(self) -> State {
+        any {
+            self.start_union_fail_first(),
+            self.union_second_succeeds(),
+            self.union_second_fails(),
+            self.unwind_parent(),
+            self.finish_failed(),
+            self.next_parse(),
+        }
+    }
+
+    // Every failed parse reports the exact failure depth with zero stale segments.
+    fn exact_error_path(self) -> Bool {
+        self.phase != Failed || self.err_depth == self.expected_depth
+    }
+}
+
+model fixed {
+    const RESET_ON_FAIL = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::exact_error_path];
+    deadlock = false;
+}
+
+model missing_reset_bug {
+    const RESET_ON_FAIL = false;
+    init = State::init;
+    next = State::next;
+    invariants = [State::exact_error_path];
+    deadlock = false;
+    expect = invariant;
+}
