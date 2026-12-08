@@ -2,11 +2,9 @@
 
 **A drop-in, bundle-time optimizing parser for Zod, Valibot, and more.**
 
-One line in your bundler config compiles your schemas into plain, zero-library JavaScript at build time — no `zod`, no `valibot`, no `eval`, no `new Function` in production.
-
-- **vs Zod v4:** **51× smaller** bundle (`92 KB → 1.8 KB`), **137× less** isolate heap (`1.8 MB → 13 KB`), **29× faster** parsing, **<1 ms** cold start (down from `29.5 ms`).
-- **vs Valibot 1.6:** **25× faster** parsing, **7× less** isolate heap (`89 KB → 13 KB`), **9× faster** `stringify`.
-- **Dev & tests untouched:** full native Zod / Valibot diagnostics locally; zero-overhead compiled code in production.
+- **1 line in your bundler config** — compiles schemas at build time into plain, zero-library JS (zero `zod`, zero `valibot`, zero `eval`, zero `new Function`).
+- **Dramatically smaller & faster** — **51× smaller** bundle (`92 KB → 1.8 KB`), **137× less** isolate heap (`1.8 MB → 13 KB`), **29× faster** parsing, and **<1 ms** cold start vs Zod v4 (**25× faster** parsing & **7× less** heap vs Valibot 1.6).
+- **Rich errors in dev/test, minimal fail-fast errors in prod** — keep your existing Zod / Valibot diagnostics while developing and testing; ship tiny fail-fast `{ ok: false, path, message }` checks in production.
 
 ---
 
