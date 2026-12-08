@@ -37,6 +37,8 @@ export interface SchemaFrontend {
   readonly defaultRuntimeSpecifier: string;
   match(schema: unknown): boolean;
   extract(schema: unknown): CompiledIR;
+  /** Optional input-only extractor for type-guard methods that skip morphs (e.g. ArkType `.allows()`). */
+  extractAllows?(schema: unknown): CompiledIR;
 }
 
 export type UnsupportedBehavior = "fallback" | "warn" | "error";
@@ -72,7 +74,7 @@ export interface TurboSchemaTransformOptions {
 export type ZodOptTransformOptions = TurboSchemaTransformOptions;
 
 const BUILTIN_FRONTEND_LOADERS: ReadonlyArray<{
-  readonly id: "zod" | "valibot";
+  readonly id: "zod" | "valibot" | "arktype";
   readonly packageNames: ReadonlyArray<string>;
   readonly autoTriggers: ReadonlyArray<string>;
   readonly load: () => Promise<SchemaFrontend | null>;
@@ -98,6 +100,19 @@ const BUILTIN_FRONTEND_LOADERS: ReadonlyArray<{
       try {
         const mod = await import("@turboschema/valibot/extractor");
         return mod.valibotFrontend;
+      } catch {
+        return null;
+      }
+    },
+  },
+  {
+    id: "arktype",
+    packageNames: ["@turboschema/arktype", "turboschema/arktype"],
+    autoTriggers: ["arktype", ".assert(", ".allows(", "./", "../"],
+    async load() {
+      try {
+        const mod = await import("@turboschema/arktype/extractor");
+        return mod.arktypeFrontend;
       } catch {
         return null;
       }
@@ -630,6 +645,7 @@ function collectRemainingRefs(
           (ts.isMethodDeclaration(parent) && parent.name === node) ||
           (ts.isBindingElement(parent) && parent.propertyName === node) ||
           (ts.isVariableDeclaration(parent) && parent.name === node) ||
+          (ts.isBindingElement(parent) && (parent.name === node || parent.propertyName === node)) ||
           (ts.isFunctionDeclaration(parent) && parent.name === node) ||
           (ts.isClassDeclaration(parent) && parent.name === node))
       ) {
@@ -775,6 +791,14 @@ function isPureSchemaExpr(
   if (ts.isParenthesizedExpression(expr) || ts.isAsExpression(expr) || ts.isSatisfiesExpression(expr)) {
     return isPureSchemaExpr(expr.expression, schemaBindings, extraExecNames);
   }
+  if (ts.isPropertyAccessExpression(expr)) {
+    let base: ts.Expression = expr.expression;
+    while (ts.isPropertyAccessExpression(base)) {
+      base = base.expression;
+    }
+    if (ts.isIdentifier(base)) return schemaBindings.has(base.text);
+    return isPureSchemaExpr(base, schemaBindings);
+  }
   if (!ts.isCallExpression(expr)) return false;
   if (isExecutionCall(expr, extraExecNames)) return false;
   if (!expr.arguments.every((arg) => isPureSchemaArg(arg, schemaBindings))) return false;
@@ -815,8 +839,13 @@ interface AutoCallSite {
   readonly callNode: ts.CallExpression;
   readonly schemaNode: ts.Expression;
   readonly inputNode: ts.Expression;
-  readonly method: "parse" | "safeParse" | "is";
-  readonly style: "zod" | "valibot";
+  readonly method: "parse" | "safeParse" | "is" | "apply";
+  readonly style: "zod" | "valibot" | "arktype";
+}
+
+interface ArkErrorCheckSite {
+  readonly binaryNode: ts.BinaryExpression;
+  readonly rhsNode: ts.Expression;
 }
 
 const VALIBOT_AUTO_METHODS: Record<string, "parse" | "safeParse" | "is"> = {
@@ -828,6 +857,11 @@ const VALIBOT_AUTO_METHODS: Record<string, "parse" | "safeParse" | "is"> = {
 const ZOD_AUTO_METHODS: Record<string, "parse" | "safeParse"> = {
   parse: "parse",
   safeParse: "safeParse",
+};
+
+const ARKTYPE_AUTO_METHODS: Record<string, "parse" | "is"> = {
+  assert: "parse",
+  allows: "is",
 };
 
 const NON_SCHEMA_GLOBALS = new Set<string>([
@@ -860,6 +894,11 @@ function isValibotSpecifier(spec: string): boolean {
   return spec === "valibot" || spec.startsWith("valibot/");
 }
 
+function isArkTypeSpecifier(spec: string): boolean {
+  return spec === "arktype" || spec.startsWith("arktype/");
+}
+
+const moduleArkTypeCache = new Map<string, boolean>();
 function resolveRelativeSourcePath(fromFile: string, specifier: string): string | null {
   const base = resolve(dirname(fromFile), specifier);
   const candidates = [
@@ -923,6 +962,38 @@ function moduleMentionsZod(
   return false;
 }
 
+function moduleMentionsArkType(filePath: string, depth = 0): boolean {
+  const cached = moduleArkTypeCache.get(filePath);
+  if (cached !== undefined) return cached;
+  if (depth > 3) return false;
+  let text: string;
+  try {
+    text = readFileSync(filePath, "utf8");
+  } catch {
+    moduleArkTypeCache.set(filePath, false);
+    return false;
+  }
+  if (/from\s+["']arktype(?:\/[^"']*)?["']/.test(text)) {
+    moduleArkTypeCache.set(filePath, true);
+    return true;
+  }
+  const re = /from\s+["'](\.[^"']+)["']/g;
+  let match: RegExpExecArray | null = re.exec(text);
+  while (match !== null) {
+    const spec = match[1];
+    if (spec) {
+      const target = resolveRelativeSourcePath(filePath, spec);
+      if (target && moduleMentionsArkType(target, depth + 1)) {
+        moduleArkTypeCache.set(filePath, true);
+        return true;
+      }
+    }
+    match = re.exec(text);
+  }
+  moduleArkTypeCache.set(filePath, false);
+  return false;
+}
+
 function findAutoImports(
   sf: ts.SourceFile,
   filePath: string,
@@ -933,6 +1004,12 @@ function findAutoImports(
   zodBindings: Set<string>;
   zodImportDecls: Set<ts.ImportDeclaration>;
   externalZodCandidates: Set<string>;
+  arktypeBindings: Set<string>;
+  arktypeTypeNames: Set<string>;
+  arktypeErrorsNames: Set<string>;
+  arktypeNamespaces: Set<string>;
+  arktypeImportDecls: Set<ts.ImportDeclaration>;
+  externalArkTypeCandidates: Set<string>;
   externalImportDecls: Set<ts.ImportDeclaration>;
 } {
   const valibotNamespaces = new Set<string>();
@@ -941,6 +1018,12 @@ function findAutoImports(
   const zodBindings = new Set<string>();
   const zodImportDecls = new Set<ts.ImportDeclaration>();
   const externalZodCandidates = new Set<string>();
+  const arktypeBindings = new Set<string>();
+  const arktypeTypeNames = new Set<string>();
+  const arktypeErrorsNames = new Set<string>();
+  const arktypeNamespaces = new Set<string>();
+  const arktypeImportDecls = new Set<ts.ImportDeclaration>();
+  const externalArkTypeCandidates = new Set<string>();
   const externalImportDecls = new Set<ts.ImportDeclaration>();
   const moduleZodCache = new Map<string, boolean>();
 
@@ -974,14 +1057,45 @@ function findAutoImports(
           }
         }
       }
+    } else if (isArkTypeSpecifier(spec)) {
+      arktypeImportDecls.add(stmt);
+      if (clause.name) {
+        arktypeBindings.add(clause.name.text);
+      }
+      if (clause.namedBindings) {
+        if (ts.isNamespaceImport(clause.namedBindings)) {
+          arktypeBindings.add(clause.namedBindings.name.text);
+          arktypeNamespaces.add(clause.namedBindings.name.text);
+        } else if (ts.isNamedImports(clause.namedBindings)) {
+          for (const el of clause.namedBindings.elements) {
+            if (el.isTypeOnly) continue;
+            const localName = el.name.text;
+            const importedName = el.propertyName ? el.propertyName.text : localName;
+            arktypeBindings.add(localName);
+            if (importedName === "type") arktypeTypeNames.add(localName);
+            if (importedName === "ArkErrors") arktypeErrorsNames.add(localName);
+          }
+        }
+      }
     } else if (spec.startsWith("./") || spec.startsWith("../")) {
       const resolved = resolveRelativeSourcePath(filePath, spec);
-      if (resolved && moduleMentionsZod(resolved, new Map<string, boolean>())) {
-        externalImportDecls.add(stmt);
-        if (clause.name) externalZodCandidates.add(clause.name.text);
-        if (clause.namedBindings && ts.isNamedImports(clause.namedBindings)) {
-          for (const el of clause.namedBindings.elements) {
-            if (!el.isTypeOnly) externalZodCandidates.add(el.name.text);
+      if (resolved) {
+        if (moduleMentionsZod(resolved, new Map<string, boolean>())) {
+          externalImportDecls.add(stmt);
+          if (clause.name) externalZodCandidates.add(clause.name.text);
+          if (clause.namedBindings && ts.isNamedImports(clause.namedBindings)) {
+            for (const el of clause.namedBindings.elements) {
+              if (!el.isTypeOnly) externalZodCandidates.add(el.name.text);
+            }
+          }
+        }
+        if (moduleMentionsArkType(resolved)) {
+          externalImportDecls.add(stmt);
+          if (clause.name) externalArkTypeCandidates.add(clause.name.text);
+          if (clause.namedBindings && ts.isNamedImports(clause.namedBindings)) {
+            for (const el of clause.namedBindings.elements) {
+              if (!el.isTypeOnly) externalArkTypeCandidates.add(el.name.text);
+            }
           }
         }
       }
@@ -995,16 +1109,23 @@ function findAutoImports(
     zodBindings,
     zodImportDecls,
     externalZodCandidates,
+    arktypeBindings,
+    arktypeTypeNames,
+    arktypeErrorsNames,
+    arktypeNamespaces,
+    arktypeImportDecls,
+    externalArkTypeCandidates,
     externalImportDecls,
   };
 }
 
 /**
- * Returns true iff `expr` is a call chain rooted in a known schema root
- * (e.g. `z.string().refine(...)`, `z.string().transform((v) => v)`, `Base.extend(...)`).
+ * Returns true iff `expr` is a call or property-access chain rooted in a known schema root
+ * (e.g. `z.string().refine(...)`, `z.string().transform((v) => v)`, `Base.extend(...)`,
+ * `type.string`, `type({ a: "string" }).or(...)`).
  * Unlike `isPureSchemaExpr`, this allows arbitrary arguments such as arrow functions so
- * identity branding transforms compile in auto mode and unsupported `.refine()` calls
- * are properly surfaced when `onUnsupported: "error"`.
+ * identity branding transforms compile in auto mode and unsupported `.refine()`/`.narrow()`
+ * calls are properly surfaced when `onUnsupported: "error"`.
  */
 function isSchemaBuilderChain(expr: ts.Expression, roots: ReadonlySet<string>): boolean {
   if (roots.size === 0) return false;
@@ -1014,6 +1135,14 @@ function isSchemaBuilderChain(expr: ts.Expression, roots: ReadonlySet<string>): 
     ts.isSatisfiesExpression(expr)
   ) {
     return isSchemaBuilderChain(expr.expression, roots);
+  }
+  if (ts.isPropertyAccessExpression(expr)) {
+    let base: ts.Expression = expr.expression;
+    while (ts.isPropertyAccessExpression(base)) {
+      base = base.expression;
+    }
+    if (ts.isIdentifier(base)) return roots.has(base.text);
+    return isSchemaBuilderChain(base, roots);
   }
   if (!ts.isCallExpression(expr)) return false;
   if (isExecutionCall(expr)) return false;
@@ -1035,6 +1164,39 @@ function unwrapExpr(expr: ts.Expression): ts.Expression {
     cur = cur.expression;
   }
   return cur;
+}
+
+function collectLocalArkTypeSchemas(
+  sf: ts.SourceFile,
+  arktypeBindings: ReadonlySet<string>,
+  externalArkTypeCandidates: ReadonlySet<string>,
+): Set<string> {
+  const known = new Set<string>([...arktypeBindings, ...externalArkTypeCandidates]);
+  const localSchemas = new Set<string>();
+
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const stmt of sf.statements) {
+      if (!ts.isVariableStatement(stmt)) continue;
+      if ((stmt.declarationList.flags & ts.NodeFlags.Const) === 0) continue;
+      for (const decl of stmt.declarationList.declarations) {
+        if (!decl.initializer) continue;
+        if (!isSchemaBuilderChain(decl.initializer, known)) continue;
+        const names = new Set<string>();
+        collectBindingNames(decl.name, names);
+        for (const name of names) {
+          if (!localSchemas.has(name)) {
+            localSchemas.add(name);
+            known.add(name);
+            changed = true;
+          }
+        }
+      }
+    }
+  }
+
+  return localSchemas;
 }
 
 function collectLocalZodSchemas(
@@ -1081,23 +1243,76 @@ function isInsideAnySpan(
   return spans.some((s) => start >= s.start && end <= s.end);
 }
 
+function isArkErrorsReference(
+  node: ts.Expression,
+  autoImports: ReturnType<typeof findAutoImports>,
+  shadowed: ReadonlySet<string>,
+): boolean {
+  if (ts.isIdentifier(node)) {
+    return !shadowed.has(node.text) && autoImports.arktypeErrorsNames.has(node.text);
+  }
+  if (ts.isPropertyAccessExpression(node)) {
+    if (node.name.text === "errors" && ts.isIdentifier(node.expression)) {
+      return (
+        !shadowed.has(node.expression.text) &&
+        autoImports.arktypeTypeNames.has(node.expression.text)
+      );
+    }
+    if (node.name.text === "ArkErrors" && ts.isIdentifier(node.expression)) {
+      return (
+        !shadowed.has(node.expression.text) &&
+        autoImports.arktypeNamespaces.has(node.expression.text)
+      );
+    }
+    if (
+      node.name.text === "errors" &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      node.expression.name.text === "type" &&
+      ts.isIdentifier(node.expression.expression)
+    ) {
+      return (
+        !shadowed.has(node.expression.expression.text) &&
+        autoImports.arktypeNamespaces.has(node.expression.expression.text)
+      );
+    }
+  }
+  return false;
+}
+
 function findAutoCalls(
   sf: ts.SourceFile,
   macroCallSpans: ReadonlyArray<{ start: number; end: number }>,
   autoImports: ReturnType<typeof findAutoImports>,
   localZodSchemas: ReadonlySet<string>,
+  localArkTypeSchemas: ReadonlySet<string>,
   hasZodFrontend: boolean,
   hasValibotFrontend: boolean,
-): AutoCallSite[] {
+  hasArkTypeFrontend: boolean,
+): { calls: AutoCallSite[]; arkErrorChecks: ArkErrorCheckSite[] } {
   const calls: AutoCallSite[] = [];
+  const arkErrorChecks: ArkErrorCheckSite[] = [];
   const allZodRoots = new Set<string>([
     ...autoImports.zodBindings,
     ...localZodSchemas,
     ...autoImports.externalZodCandidates,
   ]);
+  const allArkTypeRoots = new Set<string>([
+    ...autoImports.arktypeBindings,
+    ...localArkTypeSchemas,
+    ...autoImports.externalArkTypeCandidates,
+  ]);
 
   function walk(node: ts.Node, shadowed: ReadonlySet<string>): void {
     if (isInsideAnySpan(sf, node, macroCallSpans)) return;
+
+    if (
+      hasArkTypeFrontend &&
+      ts.isBinaryExpression(node) &&
+      node.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword &&
+      isArkErrorsReference(node.right, autoImports, shadowed)
+    ) {
+      arkErrorChecks.push({ binaryNode: node, rhsNode: node.right });
+    }
 
     if (ts.isCallExpression(node) && !ts.isOptionalChain(node)) {
       const expr = node.expression;
@@ -1190,6 +1405,96 @@ function findAutoCalls(
           }
         }
       }
+
+      // 3. ArkType method auto-calls: Schema.assert(input) / Schema.allows(input) (exact 1 non-spread arg)
+      if (
+        hasArkTypeFrontend &&
+        node.arguments.length === 1 &&
+        ts.isPropertyAccessExpression(expr)
+      ) {
+        const inputArg = node.arguments[0];
+        const method = ARKTYPE_AUTO_METHODS[expr.name.text];
+        if (method && inputArg && !ts.isSpreadElement(inputArg)) {
+          const receiver = expr.expression;
+          let isCandidate = false;
+          if (ts.isIdentifier(receiver)) {
+            const name = receiver.text;
+            if (
+              !shadowed.has(name) &&
+              !NON_SCHEMA_GLOBALS.has(name) &&
+              !autoImports.arktypeBindings.has(name) &&
+              (localArkTypeSchemas.has(name) || autoImports.externalArkTypeCandidates.has(name))
+            ) {
+              isCandidate = true;
+            }
+          } else if (allArkTypeRoots.size > 0 && isSchemaBuilderChain(receiver, allArkTypeRoots)) {
+            const refs = collectReferencedIdentifiers(receiver);
+            let anyShadowed = false;
+            for (const r of refs) {
+              if (shadowed.has(r)) {
+                anyShadowed = true;
+                break;
+              }
+            }
+            if (!anyShadowed) isCandidate = true;
+          }
+          if (isCandidate) {
+            calls.push({
+              callNode: node,
+              schemaNode: receiver,
+              inputNode: inputArg,
+              method,
+              style: "arktype",
+            });
+            walk(inputArg, shadowed);
+            return;
+          }
+        }
+      }
+
+      // 4. ArkType direct invocation auto-calls: Schema(input) or type(...)(input) (exact 1 non-spread arg)
+      if (hasArkTypeFrontend && node.arguments.length === 1) {
+        const inputArg = node.arguments[0];
+        if (inputArg && !ts.isSpreadElement(inputArg)) {
+          let isCandidate = false;
+          if (ts.isIdentifier(expr)) {
+            const name = expr.text;
+            if (
+              !shadowed.has(name) &&
+              !NON_SCHEMA_GLOBALS.has(name) &&
+              !autoImports.arktypeBindings.has(name) &&
+              (localArkTypeSchemas.has(name) || autoImports.externalArkTypeCandidates.has(name))
+            ) {
+              isCandidate = true;
+            }
+          } else if (
+            ts.isCallExpression(expr) &&
+            allArkTypeRoots.size > 0 &&
+            isSchemaBuilderChain(expr, allArkTypeRoots)
+          ) {
+            const refs = collectReferencedIdentifiers(expr);
+            let anyShadowed = false;
+            for (const r of refs) {
+              if (shadowed.has(r)) {
+                anyShadowed = true;
+                break;
+              }
+            }
+            if (!anyShadowed) isCandidate = true;
+          }
+          if (isCandidate) {
+            calls.push({
+              callNode: node,
+              schemaNode: expr,
+              inputNode: inputArg,
+              method: "apply",
+              style: "arktype",
+            });
+            walk(inputArg, shadowed);
+            return;
+          }
+        }
+      }
     }
 
     const nextShadowed = extendLexicalScope(node, shadowed, sf);
@@ -1197,7 +1502,7 @@ function findAutoCalls(
   }
 
   walk(sf, new Set<string>());
-  return calls;
+  return { calls, arkErrorChecks };
 }
 
 export async function transformSource(
@@ -1217,9 +1522,11 @@ export async function transformSource(
   const frontendByPkg = new Map<string, SchemaFrontend>();
   let zodFrontendRef: SchemaFrontend | undefined;
   let valibotFrontendRef: SchemaFrontend | undefined;
+  let arktypeFrontendRef: SchemaFrontend | undefined;
   for (const fe of frontends) {
     if (fe.schemaImportSpecifiers.includes("zod")) zodFrontendRef = fe;
     if (fe.schemaImportSpecifiers.includes("valibot")) valibotFrontendRef = fe;
+    if (fe.schemaImportSpecifiers.includes("arktype")) arktypeFrontendRef = fe;
     for (const pkg of fe.packageNames) {
       packageNames.add(pkg);
       frontendByPkg.set(pkg, fe);
@@ -1252,16 +1559,27 @@ export async function transformSource(
   const localZodSchemas = autoImports
     ? collectLocalZodSchemas(sf, autoImports.zodBindings, autoImports.externalZodCandidates)
     : new Set<string>();
-  const autoCalls = autoImports
+  const localArkTypeSchemas = autoImports
+    ? collectLocalArkTypeSchemas(
+        sf,
+        autoImports.arktypeBindings,
+        autoImports.externalArkTypeCandidates,
+      )
+    : new Set<string>();
+  const autoDiscovery = autoImports
     ? findAutoCalls(
         sf,
         macroCallSpans,
         autoImports,
         localZodSchemas,
+        localArkTypeSchemas,
         zodFrontendRef !== undefined,
         valibotFrontendRef !== undefined,
+        arktypeFrontendRef !== undefined,
       )
-    : [];
+    : { calls: [], arkErrorChecks: [] };
+  const autoCalls = autoDiscovery.calls;
+  const arkErrorChecks = autoDiscovery.arkErrorChecks;
 
   if (macroCalls.length === 0 && autoCalls.length === 0) return null;
 
@@ -1335,6 +1653,9 @@ export async function transformSource(
     }
   }
 
+  let arktypeApplyCompiled = false;
+  let arktypeFallbackCount = 0;
+
   // 2. Zero-code-change auto calls (deduplicated by sliceCode; safe fallback by default)
   if (autoCalls.length > 0) {
     const sliceEntries = autoCalls.map((call) => {
@@ -1360,6 +1681,7 @@ export async function transformSource(
       const evalRes = evaluatedBySlice.get(slice.sliceCode);
       if (!evalRes) continue;
       if (!evalRes.ok) {
+        if (call.style === "arktype") arktypeFallbackCount++;
         if (onUnsupported === "error") throw evalRes.err;
         if (onUnsupported === "warn") {
           console.warn(`[turboschema] skipping dynamic schema in ${filePath}:`, evalRes.err);
@@ -1367,7 +1689,12 @@ export async function transformSource(
         continue;
       }
 
-      const frontend = call.style === "zod" ? zodFrontendRef : valibotFrontendRef;
+      const frontend =
+        call.style === "zod"
+          ? zodFrontendRef
+          : call.style === "valibot"
+            ? valibotFrontendRef
+            : arktypeFrontendRef;
       if (!frontend || !frontend.match(evalRes.value)) {
         // Not an actual schema of this library (e.g. a non-schema helper with a .parse() method)
         continue;
@@ -1376,7 +1703,10 @@ export async function transformSource(
       const resultStyle: ParserResultStyle = call.style;
       let compiledCode: string;
       try {
-        const ir = frontend.extract(evalRes.value);
+        const ir =
+          call.style === "arktype" && call.method === "is" && frontend.extractAllows
+            ? frontend.extractAllows(evalRes.value)
+            : frontend.extract(evalRes.value);
         const runtimeSpecifier = options.runtimeSpecifier ?? "@turboschema/runtime";
         compiledCode = compileIRToCode(ir, {
           target: "parser",
@@ -1384,6 +1714,7 @@ export async function transformSource(
           resultStyle,
         }).code;
       } catch (err) {
+        if (call.style === "arktype") arktypeFallbackCount++;
         if (onUnsupported === "error") throw err;
         if (onUnsupported === "warn") {
           const msg = err instanceof Error ? err.message : String(err);
@@ -1393,20 +1724,97 @@ export async function transformSource(
       }
 
       for (const name of slice.usedTopLevelNames) candidatePruneNames.add(name);
-      const localVar = registerCompiledModule(`${call.style}-parser`, compiledCode);
+      const keyPrefix =
+        call.style === "arktype" && call.method === "is"
+          ? "arktype-allows"
+          : `${call.style}-parser`;
+      const localVar = registerCompiledModule(keyPrefix, compiledCode);
 
-      if (call.style === "zod") {
-        // Replace only `Schema.parse` -> `__turboschema_0.parse`, keeping `(input)` untouched
+      if (call.style === "zod" || call.style === "arktype") {
+        // Replace `Schema.parse` / `Schema.assert` / `Schema.allows` / `Schema` -> `__turboschema_0.<method>`, keeping `(input)` untouched
         const start = call.callNode.expression.getStart(sf);
         const end = call.callNode.expression.getEnd();
         excludedSpans.push({ start, end });
         edits.push({ start, end, replacement: `${localVar}.${call.method}` });
+        if (call.style === "arktype" && call.method === "apply") {
+          arktypeApplyCompiled = true;
+        }
       } else {
         // Replace `v.parse(Schema, ` -> `__turboschema_0.parse(`, keeping `input)` untouched
         const start = call.callNode.getStart(sf);
         const end = call.inputNode.getStart(sf);
         excludedSpans.push({ start, end });
         edits.push({ start, end, replacement: `${localVar}.${call.method}(` });
+      }
+    }
+  }
+
+  // Rewrite `out instanceof type.errors` / `out instanceof ArkErrors` when ArkType `Schema(x)` calls were compiled:
+  // - If no fallback ArkType schemas remain and `arktype` imports have no other surviving uses,
+  //   replace RHS directly with `ArkTypeErrors` so `arktype` is 100% tree-shaken out.
+  // - Otherwise (coexisting fallback or exported live schemas), replace RHS with a
+  //   `Symbol.hasInstance` guard matching BOTH `ArkTypeErrors` and the original `type.errors`.
+  if (arktypeApplyCompiled && arkErrorChecks.length > 0) {
+    const arkErrorsVar = `${localPrefix}ArkTypeErrors`;
+    const runtimeSpecifier = options.runtimeSpecifier ?? "@turboschema/runtime";
+    prependedImports.push(
+      `import { ArkTypeErrors as ${arkErrorsVar} } from ${JSON.stringify(runtimeSpecifier)};`,
+    );
+
+    // Determine whether replacing RHS directly allows pruning all arktype imports cleanly:
+    // keep the dual `Symbol.hasInstance` guard if any fallback occurred or if an exported
+    // statement still references an arktype binding outside our replaced call/check spans.
+    let directReplace = arktypeFallbackCount === 0;
+    if (directReplace && autoImports) {
+      const tentativeSpans = [
+        ...excludedSpans,
+        ...arkErrorChecks.map((c) => ({ start: c.rhsNode.getStart(sf), end: c.rhsNode.getEnd() })),
+      ];
+      const hasLiveArkRefOutsideSpans = (node: ts.Node): boolean => {
+        if (ts.isTypeNode(node)) return false;
+        if (isInsideAnySpan(sf, node, tentativeSpans)) return false;
+        if (ts.isIdentifier(node) && autoImports.arktypeBindings.has(node.text)) {
+          const parent = node.parent;
+          if (
+            parent &&
+            ((ts.isPropertyAccessExpression(parent) && parent.name === node) ||
+              (ts.isPropertyAssignment(parent) && parent.name === node))
+          ) {
+            return false;
+          }
+          return true;
+        }
+        let found = false;
+        ts.forEachChild(node, (child) => {
+          if (!found && hasLiveArkRefOutsideSpans(child)) found = true;
+        });
+        return found;
+      };
+      for (const stmt of sf.statements) {
+        const hasExport =
+          ts.canHaveModifiers(stmt) &&
+          Boolean(ts.getModifiers(stmt)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword));
+        if (!hasExport) continue;
+        if (hasLiveArkRefOutsideSpans(stmt)) {
+          directReplace = false;
+          break;
+        }
+      }
+    }
+
+    for (const check of arkErrorChecks) {
+      const start = check.rhsNode.getStart(sf);
+      const end = check.rhsNode.getEnd();
+      if (directReplace) {
+        excludedSpans.push({ start, end });
+        edits.push({ start, end, replacement: arkErrorsVar });
+      } else {
+        const rhsText = sourceText.slice(start, end);
+        edits.push({
+          start,
+          end,
+          replacement: `({ [Symbol.hasInstance](_e) { return _e instanceof ${arkErrorsVar} || _e instanceof ${rhsText}; } })`,
+        });
       }
     }
   }
@@ -1421,9 +1829,14 @@ export async function transformSource(
   if (autoImports) {
     for (const d of autoImports.valibotImportDecls) prunableImportDecls.add(d);
     for (const d of autoImports.zodImportDecls) prunableImportDecls.add(d);
+    for (const d of autoImports.arktypeImportDecls) prunableImportDecls.add(d);
     for (const d of autoImports.externalImportDecls) prunableImportDecls.add(d);
   }
-  const pureSchemaRoots = new Set<string>([...schemaBindings, ...localZodSchemas]);
+  const pureSchemaRoots = new Set<string>([
+    ...schemaBindings,
+    ...localZodSchemas,
+    ...localArkTypeSchemas,
+  ]);
   const extraExecNames = autoImports
     ? new Set<string>(autoImports.valibotNamedFns.keys())
     : undefined;

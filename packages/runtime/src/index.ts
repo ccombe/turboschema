@@ -50,8 +50,114 @@ export class TurboSchemaError extends Error {
   }
 }
 
+/**
+ * Wraps any CompiledParser<T> into a CompiledJsonParser<T> (JSON.parse + validate).
+ * Shared by dev-mode frontend wrappers (zod, valibot, arktype, etc.).
+ */
+export function createJsonParser<T>(parser: CompiledParser<T>): CompiledJsonParser<T> {
+  return {
+    parse(json: string): T {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(json);
+      } catch (err) {
+        throw new TurboSchemaError(
+          "$",
+          err instanceof Error ? `invalid JSON: ${err.message}` : "invalid JSON",
+          { cause: err },
+        );
+      }
+      return parser.parse(parsed);
+    },
+    safeParse(json: string): ParseResult<T> {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(json);
+      } catch (err) {
+        return {
+          ok: false,
+          path: "$",
+          message: err instanceof Error ? `invalid JSON: ${err.message}` : "invalid JSON",
+        };
+      }
+      return parser.safeParse(parsed);
+    },
+  };
+}
+
 export const ZodOptError = TurboSchemaError;
 export const ValibotOptError = TurboSchemaError;
+export const ArkTypeOptError = TurboSchemaError;
+
+function parsePathSegments(path: string): Array<string | number> {
+  if (path === "$" || path === "") return [];
+  const raw = path.startsWith("$") ? path.slice(1) : path;
+  const out: Array<string | number> = [];
+  let i = 0;
+  while (i < raw.length) {
+    if (raw[i] === ".") {
+      i++;
+      let end = i;
+      while (end < raw.length && raw[end] !== "." && raw[end] !== "[") end++;
+      if (end > i) out.push(raw.slice(i, end));
+      i = end;
+    } else if (raw[i] === "[") {
+      const close = raw.indexOf("]", i + 1);
+      if (close === -1) break;
+      const seg = raw.slice(i + 1, close);
+      const num = Number(seg);
+      out.push(Number.isInteger(num) && String(num) === seg ? num : seg);
+      i = close + 1;
+    } else {
+      i++;
+    }
+  }
+  return out;
+}
+
+export interface ArkTypeErrorItem {
+  readonly path: readonly (string | number)[];
+  readonly message: string;
+}
+
+/**
+ * Lightweight zero-dependency ArkType-compatible error container returned by
+ * AOT-compiled `Schema(input)` auto-mode calls.
+ */
+export class ArkTypeErrors {
+  readonly path: string;
+  readonly message: string;
+  readonly summary: string;
+  readonly count: number;
+  readonly issues: readonly TurboSchemaIssue[];
+
+  constructor(path: string, message: string) {
+    this.path = path;
+    this.message = message;
+    this.summary = path === "$" ? message : `${path}: ${message}`;
+    this.count = 1;
+    this.issues = [{ path, message }];
+  }
+
+  toString(): string {
+    return this.summary;
+  }
+
+  toJSON(): readonly TurboSchemaIssue[] {
+    return this.issues;
+  }
+
+  throw(): never {
+    throw new TurboSchemaError(this.path, this.message);
+  }
+
+  *[Symbol.iterator](): IterableIterator<ArkTypeErrorItem> {
+    yield {
+      path: parsePathSegments(this.path),
+      message: this.message,
+    };
+  }
+}
 
 /**
  * Shared failure sentinel and last-error slot for synchronous compiled parsers.
@@ -187,6 +293,19 @@ export function _checkUrl(
   }
   if (normalize) return url.href;
   return trimmed.replace(/[\t\n\r]/g, "");
+}
+
+/**
+ * Validates a URL string without trimming or mutating it (ArkType `string.url` semantics).
+ */
+export function _checkRawUrl(raw: string): boolean {
+  if (!raw.includes(":")) return false;
+  try {
+    new URL(raw);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**

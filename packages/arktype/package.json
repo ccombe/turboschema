@@ -1,0 +1,21 @@
+{
+  "name": "@turboschema/arktype",
+  "version": "0.1.0",
+  "description": "ArkType frontend for turboschema — dev/test ArkType wrapper + AOT extractor",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts",
+    "./runtime": "./src/runtime.ts",
+    "./extractor": "./src/extract.ts"
+  },
+  "dependencies": {
+    "@turboschema/ir": "workspace:*",
+    "@turboschema/codegen": "workspace:*",
+    "@turboschema/runtime": "workspace:*"
+  },
+  "peerDependencies": {
+    "arktype": "^2.0.0 || ^3.0.0"
+  },
+  "license": "MIT"
+}

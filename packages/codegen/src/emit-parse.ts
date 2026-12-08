@@ -23,7 +23,7 @@ import type {
   StringCheckIR,
 } from "@turboschema/ir";
 
-export type ParserResultStyle = "turboschema" | "zod" | "valibot";
+export type ParserResultStyle = "turboschema" | "zod" | "valibot" | "arktype";
 
 export interface EmitParseOptions {
   /** Import specifier for turboschema runtime helpers (default: "@turboschema/runtime"). */
@@ -31,10 +31,11 @@ export interface EmitParseOptions {
   /** Target export kind: "parser" (compile) or "json" (compileJson). */
   readonly kind?: "parser" | "json";
   /**
-   * Return shape for safeParse():
+   * Return shape for safeParse() / apply():
    * - "turboschema" (default): { ok: true, value } | { ok: false, path, message }
    * - "zod": { success: true, data } | { success: false, error: TurboSchemaError }
    * - "valibot": { success: true, output } | { success: false, issues: [{ path, message }] }
+   * - "arktype": apply(v) returns T | ArkTypeErrors; parse(v) throws TurboSchemaError
    */
   readonly resultStyle?: ParserResultStyle;
 }
@@ -172,11 +173,12 @@ function mayAcceptUndefined(
   switch (n.kind) {
     case "optional":
       return n.exact ? mayAcceptUndefined(nodes, n.inner, visited) : true;
+    case "default":
+      return n.exact ? mayAcceptUndefined(nodes, n.inner, visited) : true;
     case "undefined":
     case "void":
     case "any":
     case "unknown":
-    case "default":
     case "prefault":
     case "catch":
       return true;
@@ -834,9 +836,11 @@ class ParseEmitter {
     mut: boolean,
     suppressStrict: boolean,
   ): string[] {
-    const objGuard = node.acceptsArray
-      ? `  if (typeof v !== "object" || v === null) return _fail("expected object");`
-      : `  if (typeof v !== "object" || v === null || Array.isArray(v)) return _fail("expected object");`;
+    const objGuard = node.acceptsFunction
+      ? `  if ((typeof v !== "object" || v === null) && typeof v !== "function") return _fail("expected object");`
+      : node.acceptsArray
+        ? `  if (typeof v !== "object" || v === null) return _fail("expected object");`
+        : `  if (typeof v !== "object" || v === null || Array.isArray(v)) return _fail("expected object");`;
     const lines: string[] = [objGuard];
 
     const effectiveMode =
@@ -1044,6 +1048,22 @@ class ParseEmitter {
           if (stmt) lines.push(`    if (_r !== _ERR && _r !== undefined) { ${stmt} }`);
         }
         lines.push(`  }`);
+      } else if (optin === "defaulted" && propNode?.kind === "default" && propNode.exact) {
+        // Exact defaulted in (ArkType semantics): default applies ONLY when key is absent;
+        // explicit undefined is validated against the inner schema.
+        lines.push(`  if (${keyLit} in v) {`);
+        if (trackPresentCount) lines.push(`    if (Object.hasOwn(v, ${keyLit})) _kn++;`);
+        if (hasProtoKey && protoKey) lines.push(`    if (!Object.hasOwn(v, ${keyLit})) _inh = true;`);
+        lines.push(`    const _iv = ${readExpr};`);
+        lines.push(`    const _r = ${this.callFn(propNode.inner)}(_iv);`);
+        lines.push(`    if (_r === _ERR) return _prop(${segLit});`);
+        if (needsSubValTracking) lines.push(`    ${fVar} = _r; ${pVar} = true; if (_r !== _iv) _ch = true;`);
+        if (needsOutputObj) lines.push(`    ${jsPropAssign("_o", prop.key, "_r")}`);
+        lines.push(`  } else {`);
+        lines.push(`    const _r = ${jsConstExpr(propNode.value)};`);
+        if (needsSubValTracking) lines.push(`    ${fVar} = _r; ${pVar} = true; _ch = true;`);
+        if (needsOutputObj) lines.push(`    ${jsPropAssign("_o", prop.key, "_r")}`);
+        lines.push(`  }`);
       } else if (optin === "defaulted") {
         // Defaulted in, required out: always assign (even if default is undefined)
         lines.push(`  {`);
@@ -1113,6 +1133,7 @@ class ParseEmitter {
     if (needsInhFlag) zeroCopyGuardParts.push(`!_inh`);
     if (needsSubValTracking) zeroCopyGuardParts.push(`!_ch`);
 
+    const extraKeyLoop = node.ownKeysOnly ? `for (const _k of Object.keys(v))` : `for (const _k in v)`;
     const extraKeySkipExpr = (kVar: string): string => {
       if (node.ownExtraKeys) {
         return `Object.hasOwn(v, ${kVar}) && !${ks}.has(${kVar}) && ${kVar} !== "__proto__" && ${kVar} !== "constructor" && ${kVar} !== "prototype"`;
@@ -1134,10 +1155,9 @@ class ParseEmitter {
     };
 
     if (effectiveMode.kind === "strict") {
-      const expectedCount = allRequiredNonProto ? String(activeProps.length) : "_kn";
       if (useInlineStrictKeyCheck) {
         if (node.properties.length === 0) {
-          lines.push(`  for (const _k in v) return _fail("unrecognized keys");`);
+          lines.push(`  ${extraKeyLoop} return _fail("unrecognized keys");`);
           if (needsOutputObj) {
             lines.push(`  return _o;`);
           } else {
@@ -1148,11 +1168,11 @@ class ParseEmitter {
         } else {
           const cond = node.properties.map((pr) => `_k !== ${jsString(pr.key)}`).join(" && ");
           if (needsOutputObj) {
-            lines.push(`  for (const _k in v) { if (${cond}) return _fail("unrecognized keys"); }`);
+            lines.push(`  ${extraKeyLoop} { if (${cond}) return _fail("unrecognized keys"); }`);
             lines.push(`  return _o;`);
           } else {
             lines.push(`  let _kc = 0;`);
-            lines.push(`  for (const _k in v) { if (${cond}) return _fail("unrecognized keys"); _kc++; }`);
+            lines.push(`  ${extraKeyLoop} { if (${cond}) return _fail("unrecognized keys"); _kc++; }`);
             lines.push(`  const _pr = Object.getPrototypeOf(v);`);
             lines.push(`  if (${zeroCopyGuardParts.join(" && ")} && _kc === ${expectedCount}) return v;`);
             lines.push(`  const _m = {};`);
@@ -1161,13 +1181,13 @@ class ParseEmitter {
           }
         }
       } else if (needsOutputObj) {
-        lines.push(`  for (const _k in v) {`);
+        lines.push(`  ${extraKeyLoop} {`);
         lines.push(`    if (!${ks}.has(_k)) return _fail("unrecognized keys");`);
         lines.push(`  }`);
         lines.push(`  return _o;`);
       } else {
         lines.push(`  let _kc = 0;`);
-        lines.push(`  for (const _k in v) {`);
+        lines.push(`  ${extraKeyLoop} {`);
         lines.push(`    if (!${ks}.has(_k)) return _fail("unrecognized keys");`);
         lines.push(`    _kc++;`);
         lines.push(`  }`);
@@ -1179,7 +1199,7 @@ class ParseEmitter {
       }
     } else if (effectiveMode.kind === "loose") {
       if (needsOutputObj) {
-        lines.push(`  for (const _k in v) {`);
+        lines.push(`  ${extraKeyLoop} {`);
         lines.push(`    if (${extraKeySkipExpr("_k")}) {`);
         lines.push(`      _o[_k] = v[_k];`);
         lines.push(`    }`);
@@ -1191,14 +1211,14 @@ class ParseEmitter {
         lines.push(`  if (${zeroCopyGuardParts.join(" && ")}) return v;`);
         lines.push(`  const _m = {};`);
         emitMaterializeProps("_m");
-        lines.push(`  for (const _k in v) {`);
+        lines.push(`  ${extraKeyLoop} {`);
         lines.push(`    if (${extraKeySkipExpr("_k")}) _m[_k] = v[_k];`);
         lines.push(`  }`);
         lines.push(`  return _m;`);
       }
     } else if (effectiveMode.kind === "catchall") {
       if (needsOutputObj) {
-        lines.push(`  for (const _k in v) {`);
+        lines.push(`  ${extraKeyLoop} {`);
         lines.push(`    if (${extraKeySkipExpr("_k")}) {`);
         lines.push(`      const _cr = ${this.callFn(effectiveMode.schema)}(v[_k]);`);
         lines.push(`      if (_cr === _ERR) return _prop("." + _k);`);
@@ -1208,7 +1228,7 @@ class ParseEmitter {
         lines.push(`  return _o;`);
       } else {
         lines.push(`  let _cm = null;`);
-        lines.push(`  for (const _k in v) {`);
+        lines.push(`  ${extraKeyLoop} {`);
         lines.push(`    if (${extraKeySkipExpr("_k")}) {`);
         lines.push(`      const _cv = v[_k];`);
         lines.push(`      const _cr = ${this.callFn(effectiveMode.schema)}(_cv);`);
@@ -1222,7 +1242,7 @@ class ParseEmitter {
         lines.push(`  if (${zeroCopyGuardParts.join(" && ")}) return v;`);
         lines.push(`  const _m = {};`);
         emitMaterializeProps("_m");
-        lines.push(`  for (const _k in v) {`);
+        lines.push(`  ${extraKeyLoop} {`);
         lines.push(`    if (${extraKeySkipExpr("_k")}) _m[_k] = _cm !== null && _cm.has(_k) ? _cm.get(_k) : v[_k];`);
         lines.push(`  }`);
         lines.push(`  return _m;`);
@@ -1409,6 +1429,9 @@ class ParseEmitter {
       case "tuple": {
         if (node.items.length > 0 || node.rest !== null) this.useProp();
         lines.push(`  if (!Array.isArray(v)) return _fail("expected tuple");`);
+        if (node.checks && node.checks.length > 0) {
+          lines.push(...this.emitLengthChecks(node.checks));
+        }
 
         if (node.stripExtra) {
           // Exact Valibot v.tuple() / v.tupleWithRest() semantics:
@@ -1838,14 +1861,20 @@ class ParseEmitter {
           this.useProp();
           const disc = node.discriminator;
           const segLit = jsString(`.${disc.key}`);
+          const discAcceptsFunction = node.options.some((optId) => {
+            const optNode = this.ir.nodes[optId];
+            return optNode?.kind === "object" && optNode.acceptsFunction === true;
+          });
           const discAcceptsArray = node.options.some((optId) => {
             const optNode = this.ir.nodes[optId];
             return optNode?.kind === "object" && optNode.acceptsArray === true;
           });
           lines.push(
-            discAcceptsArray
-              ? `  if (typeof v !== "object" || v === null) return _fail("expected object");`
-              : `  if (typeof v !== "object" || v === null || Array.isArray(v)) return _fail("expected object");`,
+            discAcceptsFunction
+              ? `  if ((typeof v !== "object" || v === null) && typeof v !== "function") return _fail("expected object");`
+              : discAcceptsArray
+                ? `  if (typeof v !== "object" || v === null) return _fail("expected object");`
+                : `  if (typeof v !== "object" || v === null || Array.isArray(v)) return _fail("expected object");`,
           );
           lines.push(`  if (!(${jsString(disc.key)} in v)) { _fail("missing discriminator"); return _prop(${segLit}); }`);
           lines.push(`  switch (${jsPropAccess("v", disc.key)}) {`);
@@ -1948,6 +1977,10 @@ class ParseEmitter {
       if (nsBody !== undefined) fnBodies.push(nsBody);
     }
 
+    if (resultStyle === "arktype" && kind !== "json") {
+      this.runtimeImports.add("ArkTypeErrors");
+    }
+
     const header: string[] = [
       `import { ${Array.from(this.runtimeImports).sort((a, b) => a.localeCompare(b)).join(", ")} } from ${jsString(runtimeSpecifier)};`,
     ];
@@ -1993,6 +2026,28 @@ export function safeParse(json) {
 }
 
 export default { parse, safeParse };`;
+    } else if (resultStyle === "arktype") {
+      exportsBlock = `export function parse(v) {
+  const _r = ${rootCall}(v);
+  if (_r === _ERR) throw new TurboSchemaError("$" + _errPath, _errMsg);
+  return _r;
+}
+
+export function apply(v) {
+  const _r = ${rootCall}(v);
+  return _r === _ERR ? new ArkTypeErrors("$" + _errPath, _errMsg) : _r;
+}
+
+export function safeParse(v) {
+  const _r = ${rootCall}(v);
+  return _r === _ERR ? { ok: false, path: "$" + _errPath, message: _errMsg } : { ok: true, value: _r };
+}
+
+export function is(v) {
+  return ${rootCall}(v) !== _ERR;
+}
+
+export default { parse, apply, safeParse, is };`;
     } else {
       exportsBlock = `export function parse(v) {
   const _r = ${rootCall}(v);

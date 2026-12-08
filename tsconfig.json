@@ -82,6 +82,15 @@
       ],
       "@turboschema/valibot/extractor": [
         "./packages/valibot/src/extract.ts"
+      ],
+      "@turboschema/arktype": [
+        "./packages/arktype/src/index.ts"
+      ],
+      "@turboschema/arktype/runtime": [
+        "./packages/arktype/src/runtime.ts"
+      ],
+      "@turboschema/arktype/extractor": [
+        "./packages/arktype/src/extract.ts"
       ]
     }
   },

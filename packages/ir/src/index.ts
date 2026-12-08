@@ -27,7 +27,7 @@ export type StringCheckIR =
       readonly protocol: RegexSpec | undefined;
       readonly hostname: RegexSpec | undefined;
       readonly normalize: boolean;
-      /** When true, validates URL without trimming/mutating the string (Valibot v.url() semantics). */
+      /** When true, validates URL via new URL(raw) without trimming/mutating (Valibot/ArkType semantics). */
       readonly preserveRaw?: boolean;
     }
   | { readonly kind: "jwt"; readonly alg: string | undefined }
@@ -48,7 +48,7 @@ export type NumberCheckIR =
   | { readonly kind: "format"; readonly format: NumberFormatIR }
   | { readonly kind: "gt"; readonly value: number; readonly inclusive: boolean }
   | { readonly kind: "lt"; readonly value: number; readonly inclusive: boolean }
-  | { readonly kind: "multiple_of"; readonly value: number; /** When true, uses exact JS `%` modulo (Valibot v.multipleOf()). */ readonly exact?: boolean };
+  | { readonly kind: "multiple_of"; readonly value: number; /** Exact JS modulo (v % k === 0) without float epsilon tolerance (Valibot/ArkType semantics). */ readonly exact?: boolean };
 
 export type BigIntFormatIR = "int64" | "uint64";
 
@@ -137,10 +137,14 @@ export type IRNode =
       readonly kind: "object";
       readonly mode: ObjectModeIR;
       readonly properties: ReadonlyArray<ObjectPropertyIR>;
-      /** When true, arrays pass the initial object type guard (Valibot v.object() semantics). */
+      /** When true, arrays pass the initial object type guard (Valibot/ArkType object semantics). */
       readonly acceptsArray?: boolean;
       /** When true, loose/catchall extra keys only include own keys excluding __proto__/constructor/prototype (Valibot). */
       readonly ownExtraKeys?: boolean;
+      /** When true, functions also pass the initial object type guard (ArkType domain: "object" semantics). */
+      readonly acceptsFunction?: boolean;
+      /** When true, extra-key checks iterate own enumerable keys only (ArkType semantics). */
+      readonly ownKeysOnly?: boolean;
     }
   | { readonly kind: "array"; readonly element: NodeId; readonly checks: ReadonlyArray<LengthCheckIR> }
   | {
@@ -149,6 +153,7 @@ export type IRNode =
       readonly rest: NodeId | null;
       /** When true, strips extra items and never truncates missing trailing slots (Valibot v.tuple()). */
       readonly stripExtra?: boolean;
+      readonly checks?: ReadonlyArray<LengthCheckIR>;
     }
   | {
       readonly kind: "record";
@@ -190,7 +195,13 @@ export type IRNode =
     }
   | { readonly kind: "nonoptional"; readonly inner: NodeId }
   | { readonly kind: "readonly"; readonly inner: NodeId }
-  | { readonly kind: "default"; readonly inner: NodeId; readonly value: ConstExprIR }
+  | {
+      readonly kind: "default";
+      readonly inner: NodeId;
+      readonly value: ConstExprIR;
+      /** When true, default applies only when an object key is missing, not when explicitly undefined (ArkType semantics). */
+      readonly exact?: boolean;
+    }
   | {
       readonly kind: "prefault";
       readonly inner: NodeId;
