@@ -22,17 +22,77 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
-import { compileSchemaToCode, type CompileTarget } from "@zod-opt/compiler";
+import { compileIRToCode, type CompileTarget } from "@turboschema/codegen";
+import { TurboSchemaCompileError, type CompiledIR } from "@turboschema/ir";
 
-export interface ZodOptTransformOptions {
-  /** Package name to intercept macro imports from (default: "zod-opt"). */
+export interface SchemaFrontend {
+  readonly name: string;
+  readonly packageNames: ReadonlyArray<string>;
+  readonly schemaImportSpecifiers: ReadonlyArray<string>;
+  readonly defaultRuntimeSpecifier: string;
+  match(schema: unknown): boolean;
+  extract(schema: unknown): CompiledIR;
+}
+
+export interface TurboSchemaTransformOptions {
+  /** Schema frontends to activate (default: auto-loads zod-opt and/or valibot-opt on demand). */
+  readonly frontends?: ReadonlyArray<SchemaFrontend>;
+  /** Override package name to intercept macro imports from. */
   readonly packageName?: string;
-  /** Runtime helper import specifier emitted in compiled modules (default: "zod-opt/runtime"). */
+  /** Runtime helper import specifier emitted in compiled modules. */
   readonly runtimeSpecifier?: string;
-  /** Virtual module prefix for generated compiled modules (default: "virtual:zod-opt/"). */
+  /** Virtual module prefix for generated compiled modules (default: "virtual:turboschema/"). */
   readonly virtualPrefix?: string;
-  /** Optional custom esbuild resolveDir / alias map. */
+  /** Optional custom esbuild alias map. */
   readonly alias?: Record<string, string>;
+}
+
+/** Alias retained for zod-opt ergonomics. */
+export type ZodOptTransformOptions = TurboSchemaTransformOptions;
+
+const BUILTIN_FRONTEND_LOADERS: ReadonlyArray<{
+  readonly packageNames: ReadonlyArray<string>;
+  readonly load: () => Promise<SchemaFrontend | null>;
+}> = [
+  {
+    packageNames: ["zod-opt"],
+    async load() {
+      try {
+        const mod = await import("zod-opt/extractor");
+        return mod.zodFrontend;
+      } catch {
+        return null;
+      }
+    },
+  },
+  {
+    packageNames: ["valibot-opt"],
+    async load() {
+      try {
+        const mod = await import("valibot-opt/extractor");
+        return mod.valibotFrontend;
+      } catch {
+        return null;
+      }
+    },
+  },
+];
+
+async function resolveActiveFrontends(
+  sourceText: string,
+  options: TurboSchemaTransformOptions,
+): Promise<SchemaFrontend[]> {
+  if (options.frontends && options.frontends.length > 0) {
+    return [...options.frontends];
+  }
+  const matchedLoaders = BUILTIN_FRONTEND_LOADERS.filter((entry) =>
+    entry.packageNames.some(
+      (pkg) => sourceText.includes(pkg) || options.packageName === pkg,
+    ),
+  );
+  if (matchedLoaders.length === 0) return [];
+  const loaded = await Promise.all(matchedLoaders.map((entry) => entry.load()));
+  return loaded.filter((f): f is SchemaFrontend => f !== null);
 }
 
 export interface CompiledVirtualModule {
@@ -54,12 +114,14 @@ const MACRO_TARGETS: Record<string, CompileTarget> = {
 interface MacroBinding {
   readonly localName: string;
   readonly target: CompileTarget;
+  readonly packageName: string;
 }
 
 interface MacroCallSite {
   readonly callNode: ts.CallExpression;
   readonly argNode: ts.Expression;
   readonly target: CompileTarget;
+  readonly packageName: string;
 }
 
 interface TextEdit {
@@ -95,20 +157,21 @@ function collectBlockDeclaredNames(stmts: ts.NodeArray<ts.Statement>, out: Set<s
 
 function findMacroImports(
   sf: ts.SourceFile,
-  packageName: string,
+  packageNames: ReadonlySet<string>,
 ): {
   named: Map<string, MacroBinding>;
-  namespaces: Set<string>;
+  namespaces: Map<string, string>;
   importDecls: Set<ts.ImportDeclaration>;
 } {
   const named = new Map<string, MacroBinding>();
-  const namespaces = new Set<string>();
+  const namespaces = new Map<string, string>();
   const importDecls = new Set<ts.ImportDeclaration>();
 
   for (const stmt of sf.statements) {
     if (!ts.isImportDeclaration(stmt)) continue;
     if (!ts.isStringLiteral(stmt.moduleSpecifier)) continue;
-    if (stmt.moduleSpecifier.text !== packageName) continue;
+    const pkg = stmt.moduleSpecifier.text;
+    if (!packageNames.has(pkg)) continue;
     const clause = stmt.importClause;
     if (!clause || clause.isTypeOnly) continue;
 
@@ -119,13 +182,13 @@ function findMacroImports(
         const importedName = spec.propertyName ? spec.propertyName.text : spec.name.text;
         const target = MACRO_TARGETS[importedName];
         if (target) {
-          named.set(spec.name.text, { localName: spec.name.text, target });
+          named.set(spec.name.text, { localName: spec.name.text, target, packageName: pkg });
           matched = true;
         }
       }
       if (matched) importDecls.add(stmt);
     } else if (clause.namedBindings && ts.isNamespaceImport(clause.namedBindings)) {
-      namespaces.add(clause.namedBindings.name.text);
+      namespaces.set(clause.namedBindings.name.text, pkg);
       importDecls.add(stmt);
     }
   }
@@ -136,7 +199,7 @@ function findMacroImports(
 function findMacroCalls(
   sf: ts.SourceFile,
   named: Map<string, MacroBinding>,
-  namespaces: Set<string>,
+  namespaces: Map<string, string>,
 ): MacroCallSite[] {
   const calls: MacroCallSite[] = [];
 
@@ -144,22 +207,29 @@ function findMacroCalls(
     if (ts.isCallExpression(node) && node.arguments.length >= 1) {
       const expr = node.expression;
       let target: CompileTarget | undefined;
+      let pkg: string | undefined;
       if (ts.isIdentifier(expr) && !shadowed.has(expr.text)) {
-        target = named.get(expr.text)?.target;
+        const b = named.get(expr.text);
+        target = b?.target;
+        pkg = b?.packageName;
       } else if (
         ts.isPropertyAccessExpression(expr) &&
         ts.isIdentifier(expr.expression) &&
-        !shadowed.has(expr.expression.text) &&
-        namespaces.has(expr.expression.text)
+        !shadowed.has(expr.expression.text)
       ) {
-        target = MACRO_TARGETS[expr.name.text];
+        const nsPkg = namespaces.get(expr.expression.text);
+        if (nsPkg !== undefined) {
+          target = MACRO_TARGETS[expr.name.text];
+          pkg = nsPkg;
+        }
       }
       const firstArg = node.arguments[0];
-      if (target && firstArg) {
+      if (target && pkg && firstArg) {
         calls.push({
           callNode: node,
           argNode: firstArg,
           target,
+          packageName: pkg,
         });
         return;
       }
@@ -433,6 +503,8 @@ function buildEvaluationSlice(
   return { sliceCode: lines.join("\n"), usedTopLevelNames };
 }
 
+let evalSeq = 0;
+
 /**
  * Evaluates a TypeScript schema slice using esbuild + native dynamic import().
  */
@@ -450,7 +522,10 @@ async function evaluateSchemaSlice(
     .digest("hex")
     .slice(0, 16);
 
-  const outFile = join(tmpdir(), `zod-opt-eval-${process.pid}-${hash}-${Date.now()}.mjs`);
+  const outFile = join(
+    tmpdir(),
+    `turboschema-eval-${process.pid}-${++evalSeq}-${hash}-${Date.now()}.mjs`,
+  );
 
   try {
     const result = await esbuild.build({
@@ -530,20 +605,14 @@ function collectRemainingRefs(
   return refs;
 }
 
-const ZOD_SPECIFIERS = new Set([
-  "zod",
-  "zod/v4",
-  "zod/mini",
-  "zod/v4-mini",
-  "zod/v4/mini",
-  "zod/v4/classic",
-]);
-
-function collectZodImportBindings(sf: ts.SourceFile): Set<string> {
+function collectSchemaImportBindings(
+  sf: ts.SourceFile,
+  schemaSpecifiers: ReadonlySet<string>,
+): Set<string> {
   const names = new Set<string>();
   for (const stmt of sf.statements) {
     if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier)) continue;
-    if (!ZOD_SPECIFIERS.has(stmt.moduleSpecifier.text)) continue;
+    if (!schemaSpecifiers.has(stmt.moduleSpecifier.text)) continue;
     const clause = stmt.importClause;
     if (!clause || clause.isTypeOnly) continue;
     if (clause.name) names.add(clause.name.text);
@@ -560,7 +629,7 @@ function collectZodImportBindings(sf: ts.SourceFile): Set<string> {
   return names;
 }
 
-function isPureZodArg(expr: ts.Expression, zodBindings: ReadonlySet<string>): boolean {
+function isPureSchemaArg(expr: ts.Expression, schemaBindings: ReadonlySet<string>): boolean {
   if (
     ts.isStringLiteral(expr) ||
     ts.isNoSubstitutionTemplateLiteral(expr) ||
@@ -574,52 +643,54 @@ function isPureZodArg(expr: ts.Expression, zodBindings: ReadonlySet<string>): bo
     return true;
   }
   if (ts.isPrefixUnaryExpression(expr)) {
-    return isPureZodArg(expr.operand, zodBindings);
+    return isPureSchemaArg(expr.operand, schemaBindings);
   }
   if (ts.isParenthesizedExpression(expr)) {
-    return isPureZodArg(expr.expression, zodBindings);
+    return isPureSchemaArg(expr.expression, schemaBindings);
   }
   if (ts.isAsExpression(expr) || ts.isSatisfiesExpression(expr)) {
-    return isPureZodArg(expr.expression, zodBindings);
+    return isPureSchemaArg(expr.expression, schemaBindings);
   }
   if (ts.isPropertyAccessExpression(expr)) {
-    return isPureZodArg(expr.expression, zodBindings);
+    return isPureSchemaArg(expr.expression, schemaBindings);
   }
   if (ts.isArrayLiteralExpression(expr)) {
     return expr.elements.every((el) =>
-      ts.isSpreadElement(el) ? isPureZodArg(el.expression, zodBindings) : isPureZodArg(el, zodBindings),
+      ts.isSpreadElement(el)
+        ? isPureSchemaArg(el.expression, schemaBindings)
+        : isPureSchemaArg(el, schemaBindings),
     );
   }
   if (ts.isObjectLiteralExpression(expr)) {
     return expr.properties.every((prop) => {
-      if (ts.isPropertyAssignment(prop)) return isPureZodArg(prop.initializer, zodBindings);
+      if (ts.isPropertyAssignment(prop)) return isPureSchemaArg(prop.initializer, schemaBindings);
       if (ts.isShorthandPropertyAssignment(prop)) return true;
-      if (ts.isSpreadAssignment(prop)) return isPureZodArg(prop.expression, zodBindings);
+      if (ts.isSpreadAssignment(prop)) return isPureSchemaArg(prop.expression, schemaBindings);
       return false;
     });
   }
-  return isPureZodSchemaExpr(expr, zodBindings);
+  return isPureSchemaExpr(expr, schemaBindings);
 }
 
 /**
- * Returns true iff `expr` is a pure Zod schema builder call chain rooted in a
- * direct import from `zod` (or `zod/mini` / `zod/v4`), with no arbitrary
- * non-Zod function calls inside its arguments.
+ * Returns true iff `expr` is a pure schema builder call chain rooted in a
+ * direct import from a registered schema library (e.g. `zod`, `valibot`),
+ * with no arbitrary non-schema function calls inside its arguments.
  */
-function isPureZodSchemaExpr(expr: ts.Expression, zodBindings: ReadonlySet<string>): boolean {
-  if (zodBindings.size === 0) return false;
+function isPureSchemaExpr(expr: ts.Expression, schemaBindings: ReadonlySet<string>): boolean {
+  if (schemaBindings.size === 0) return false;
   if (ts.isParenthesizedExpression(expr) || ts.isAsExpression(expr) || ts.isSatisfiesExpression(expr)) {
-    return isPureZodSchemaExpr(expr.expression, zodBindings);
+    return isPureSchemaExpr(expr.expression, schemaBindings);
   }
   if (!ts.isCallExpression(expr)) return false;
-  if (!expr.arguments.every((arg) => isPureZodArg(arg, zodBindings))) return false;
+  if (!expr.arguments.every((arg) => isPureSchemaArg(arg, schemaBindings))) return false;
 
   let callee: ts.Expression = expr.expression;
   while (ts.isPropertyAccessExpression(callee)) {
     callee = callee.expression;
   }
-  if (ts.isIdentifier(callee)) return zodBindings.has(callee.text);
-  return isPureZodSchemaExpr(callee, zodBindings);
+  if (ts.isIdentifier(callee)) return schemaBindings.has(callee.text);
+  return isPureSchemaExpr(callee, schemaBindings);
 }
 
 function applyTextEdits(source: string, edits: TextEdit[]): string {
@@ -632,7 +703,7 @@ function applyTextEdits(source: string, edits: TextEdit[]): string {
 }
 
 function pickLocalVarPrefix(sourceText: string): string {
-  let prefix = "__zodOpt_";
+  let prefix = "__turboschema_";
   while (sourceText.includes(prefix)) {
     prefix = `_${prefix}`;
   }
@@ -642,14 +713,37 @@ function pickLocalVarPrefix(sourceText: string): string {
 export async function transformSource(
   sourceText: string,
   filePath: string,
-  options: ZodOptTransformOptions = {},
+  options: TurboSchemaTransformOptions = {},
 ): Promise<TransformFileResult | null> {
-  const packageName = options.packageName ?? "zod-opt";
-  const runtimeSpecifier = options.runtimeSpecifier ?? "zod-opt/runtime";
-  const virtualPrefix = options.virtualPrefix ?? "virtual:zod-opt/";
+  const virtualPrefix = options.virtualPrefix ?? "virtual:turboschema/";
+  const frontends = await resolveActiveFrontends(sourceText, options);
+  if (frontends.length === 0) return null;
 
-  // Fast pre-check: skip files that don't import from packageName
-  if (!sourceText.includes(packageName)) return null;
+  const packageNames = new Set<string>();
+  const schemaSpecifiers = new Set<string>();
+  const frontendByPkg = new Map<string, SchemaFrontend>();
+  for (const fe of frontends) {
+    for (const pkg of fe.packageNames) {
+      packageNames.add(pkg);
+      frontendByPkg.set(pkg, fe);
+    }
+    for (const spec of fe.schemaImportSpecifiers) {
+      schemaSpecifiers.add(spec);
+    }
+  }
+  if (options.packageName) {
+    packageNames.add(options.packageName);
+  }
+
+  // Fast pre-check: skip files that don't mention any registered package name
+  let mentionsAny = false;
+  for (const pkg of packageNames) {
+    if (sourceText.includes(pkg)) {
+      mentionsAny = true;
+      break;
+    }
+  }
+  if (!mentionsAny) return null;
 
   const scriptKind = filePath.endsWith(".tsx")
     ? ts.ScriptKind.TSX
@@ -660,7 +754,7 @@ export async function transformSource(
         : ts.ScriptKind.TS;
 
   const sf = ts.createSourceFile(filePath, sourceText, ts.ScriptTarget.ESNext, true, scriptKind);
-  const { named, namespaces, importDecls } = findMacroImports(sf, packageName);
+  const { named, namespaces, importDecls } = findMacroImports(sf, packageNames);
   if (named.size === 0 && namespaces.size === 0) return null;
 
   const calls = findMacroCalls(sf, named, namespaces);
@@ -686,7 +780,16 @@ export async function transformSource(
 
   for (const [i, { call }] of slices.entries()) {
     const schema = schemas[i];
-    const compiled = compileSchemaToCode(schema, {
+    const frontend =
+      frontendByPkg.get(call.packageName) ??
+      frontends.find((fe) => fe.match(schema)) ??
+      frontends[0];
+    if (!frontend) {
+      throw new TurboSchemaCompileError("$", `no schema frontend matched package '${call.packageName}'`);
+    }
+    const ir = frontend.extract(schema);
+    const runtimeSpecifier = options.runtimeSpecifier ?? frontend.defaultRuntimeSpecifier;
+    const compiled = compileIRToCode(ir, {
       target: call.target,
       runtimeSpecifier,
     });
@@ -712,9 +815,9 @@ export async function transformSource(
   }
 
   // Iteratively prune non-exported local schema declarations, helpers & imports that were ONLY
-  // used by replaced compile() calls — plus unused non-exported sibling pure `z.*`
-  // builder declarations in the same file — so bundlers tree-shake `zod` 100% cleanly.
-  const zodBindings = collectZodImportBindings(sf);
+  // used by replaced compile() calls — plus unused non-exported sibling pure schema
+  // builder declarations in the same file — so bundlers tree-shake the schema library cleanly.
+  const schemaBindings = collectSchemaImportBindings(sf, schemaSpecifiers);
   const prunedStmts = new Set<ts.Statement>();
   let changed = true;
   while (changed) {
@@ -734,12 +837,12 @@ export async function transformSource(
         if (!decl) continue;
         const names = new Set<string>();
         collectBindingNames(decl.name, names);
-        const isPureZodDecl =
-          decl.initializer !== undefined && isPureZodSchemaExpr(decl.initializer, zodBindings);
+        const isPureDecl =
+          decl.initializer !== undefined && isPureSchemaExpr(decl.initializer, schemaBindings);
         if (
           names.size > 0 &&
           Array.from(names).every(
-            (n) => (candidatePruneNames.has(n) || isPureZodDecl) && !remaining.has(n),
+            (n) => (candidatePruneNames.has(n) || isPureDecl) && !remaining.has(n),
           )
         ) {
           prunedStmts.add(stmt);
@@ -772,7 +875,7 @@ export async function transformSource(
 
         const isRelevantImport =
           importDecls.has(stmt) ||
-          importedNames.some((n) => candidatePruneNames.has(n) || zodBindings.has(n));
+          importedNames.some((n) => candidatePruneNames.has(n) || schemaBindings.has(n));
         if (isRelevantImport && importedNames.every((n) => !remaining.has(n))) {
           prunedStmts.add(stmt);
           changed = true;

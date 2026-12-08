@@ -1,18 +1,20 @@
 /**
- * Native Bun.build plugin for zod-opt.
+ * Native Bun.build plugin for turboschema (zod-opt, valibot-opt, custom frontends).
  */
 
 import { readFile } from "node:fs/promises";
 import type { BunPlugin, Loader } from "bun";
-import { transformSource, type ZodOptTransformOptions } from "@zod-opt/transform";
+import { transformSource, type TurboSchemaTransformOptions } from "@turboschema/transform";
 
-export interface ZodOptBunOptions extends ZodOptTransformOptions {
+export interface TurboSchemaBunOptions extends TurboSchemaTransformOptions {
   /** File filter regex (default: /\.[cm]?[jt]sx?$/). */
   readonly filter?: RegExp;
 }
 
-const VIRTUAL_PREFIX = "virtual:zod-opt/";
-const VIRTUAL_NS = "zod-opt-virtual";
+export type ZodOptBunOptions = TurboSchemaBunOptions;
+
+const VIRTUAL_PREFIX = "virtual:turboschema/";
+const VIRTUAL_NS = "turboschema-virtual";
 
 function loaderForPath(filePath: string): Loader {
   if (filePath.endsWith(".tsx")) return "tsx";
@@ -23,14 +25,14 @@ function loaderForPath(filePath: string): Loader {
   return "js";
 }
 
-export function zodOptBun(options: ZodOptBunOptions = {}): BunPlugin {
+export function turboschemaBun(options: TurboSchemaBunOptions = {}): BunPlugin {
   const filter = options.filter ?? /\.[cm]?[jt]sx?$/;
   const virtualModules = new Map<string, string>();
 
   return {
-    name: "zod-opt",
+    name: "turboschema",
     setup(build) {
-      build.onResolve({ filter: /^virtual:zod-opt\// }, (args) => ({
+      build.onResolve({ filter: /^virtual:turboschema\// }, (args) => ({
         path: args.path,
         namespace: VIRTUAL_NS,
       }));
@@ -38,7 +40,7 @@ export function zodOptBun(options: ZodOptBunOptions = {}): BunPlugin {
       build.onLoad({ filter: /.*/, namespace: VIRTUAL_NS }, (args) => {
         const contents = virtualModules.get(args.path);
         if (contents === undefined) {
-          throw new Error(`[zod-opt] missing virtual module ${args.path}`);
+          throw new Error(`[turboschema] missing virtual module ${args.path}`);
         }
         return { contents, loader: "js" };
       });
@@ -65,4 +67,5 @@ export function zodOptBun(options: ZodOptBunOptions = {}): BunPlugin {
   };
 }
 
-export default zodOptBun;
+export const zodOptBun = turboschemaBun;
+export default turboschemaBun;

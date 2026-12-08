@@ -16,11 +16,11 @@ import { gzipSync } from "node:zlib";
 import * as esbuild from "esbuild";
 import { z } from "zod";
 import zodAotEsbuild from "zod-aot/esbuild";
-import { zodOptEsbuild } from "@zod-opt/esbuild";
+import { turboschemaEsbuild as zodOptEsbuild } from "@turboschema/esbuild";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
-const RUNTIME_ENTRY = resolve(REPO_ROOT, "packages/core/src/runtime.ts");
-const PACKAGE_ENTRY = resolve(REPO_ROOT, "packages/core/src/index.ts");
+const RUNTIME_ENTRY = resolve(REPO_ROOT, "packages/runtime/src/index.ts");
+const PACKAGE_ENTRY = resolve(REPO_ROOT, "packages/zod-opt/src/index.ts");
 
 const SCHEMA_SRC = `
 import { z } from "zod";

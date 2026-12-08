@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { z } from "zod";
-import { ZodOptCompileError, compileSchemaToCode } from "@zod-opt/compiler";
+import { ZodOptCompileError, compileSchemaToCode } from "zod-opt/extractor";
 import { ZodOptError, compile, compileJson, compileStringify } from "zod-opt";
 import { buildCompiledJsonParser, buildCompiledParser } from "./helpers.ts";
 

@@ -1,29 +1,32 @@
 /**
- * Vite plugin for zod-opt (compatible with @cloudflare/vite-plugin and Vite 6/7/8).
+ * Vite plugin for turboschema (compatible with @cloudflare/vite-plugin and Vite 6/7/8).
  *
+ * Works with zod-opt, valibot-opt, and any custom @turboschema/transform SchemaFrontend.
  * By default, only activates during production builds (apply: "build"), so
- * development and tests continue using runtime Zod v4 with full ZodError messages.
+ * development and tests continue using the original runtime schema library.
  */
 
 import type { Plugin } from "vite";
-import { transformSource, type ZodOptTransformOptions } from "@zod-opt/transform";
+import { transformSource, type TurboSchemaTransformOptions } from "@turboschema/transform";
 
-export interface ZodOptViteOptions extends ZodOptTransformOptions {
-  /** Also compile schemas during `vite dev` (default: false — dev stays on Zod v4). */
+export interface TurboSchemaViteOptions extends TurboSchemaTransformOptions {
+  /** Also compile schemas during `vite dev` (default: false — dev stays on runtime library). */
   readonly dev?: boolean;
   /** File extensions to transform (default: /\.[cm]?[jt]sx?$/). */
   readonly include?: RegExp;
 }
 
-const VIRTUAL_PREFIX = "virtual:zod-opt/";
+export type ZodOptViteOptions = TurboSchemaViteOptions;
+
+const VIRTUAL_PREFIX = "virtual:turboschema/";
 const RESOLVED_PREFIX = "\0" + VIRTUAL_PREFIX;
 
-export function zodOpt(options: ZodOptViteOptions = {}): Plugin {
+export function turboschema(options: TurboSchemaViteOptions = {}): Plugin {
   const include = options.include ?? /\.[cm]?[jt]sx?$/;
   const virtualModules = new Map<string, string>();
 
   return {
-    name: "zod-opt",
+    name: "turboschema",
     enforce: "pre",
     ...(options.dev ? {} : { apply: "build" as const }),
 
@@ -63,4 +66,5 @@ export function zodOpt(options: ZodOptViteOptions = {}): Plugin {
   };
 }
 
-export default zodOpt;
+export const zodOpt = turboschema;
+export default turboschema;

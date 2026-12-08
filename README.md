@@ -1,143 +1,127 @@
-# zod-opt
+# turboschema
 
-Ahead-of-time (AOT) optimizing compiler for **Zod v4** targeting **Cloudflare Durable Objects** and **Workers** (`workerd`).
+Ahead-of-time (AOT) optimizing compiler for TypeScript schema libraries (**Zod v4** via `zod-opt`, **Valibot v1** via `valibot-opt`) targeting **Cloudflare Workers & Durable Objects (`workerd`)**.
 
-**Philosophy:** Don't replace Zod—keep writing normal Zod v4 schemas in development and tests for great ergonomics and full `ZodError` diagnostics. At production build time, `zod-opt` compiles your schemas down to flat, zero-`eval`, zero-`zod` JavaScript and lets your bundler tree-shake Zod completely out of your Worker bundle.
+- **Dev & tests:** Keep your normal Zod v4 or Valibot schemas with full runtime diagnostics and zero build-time compilation overhead.
+- **Production builds:** Compiles `compile()`, `compileJson()`, and `compileStringify()` ahead-of-time into standalone, **zero-`eval`**, **zero-`new Function()`**, **zero-library** JavaScript (~400 B tree-shakeable runtime), stripping `zod` / `valibot` completely from your Worker bundle.
 
-## Why?
+---
 
-Cloudflare Workers / Durable Objects disallow runtime code generation (`eval` / `new Function`), which disables Zod v4's runtime JIT path and leaves you shipping the full Zod runtime plus paying cold-start schema construction costs in every isolate.
+## Real Cloudflare `workerd` (V8) Benchmarks
 
-`zod-opt` moves compilation to build time and prunes the `zod` runtime from your production bundle:
+Measured in real native **`workerd` (V8, `compatibilityDate = "2026-10-27"`)** via `bun run bench:workerd`:
+- **V8 isolate heap:** exact `Runtime.getHeapUsage().usedSize` via `workerd --inspector-addr` (CDP), at load and after 50k parses.
+- **OS RSS & isolate startup:** median across 16-isolate native `workerd` cold boots vs an empty baseline Worker.
+- **Throughput:** host-timed large batches (immune to Workers clock clamping).
 
-| Metric (DO WebSocket 3-variant union + stringify) | Zod v4 (`jitless`) | `zod-aot@0.21.9` (`compat:false`) | `zod-opt` (AOT) |
-| --- | ---: | ---: | ---: |
-| Minified bundle | 443.82 KB | 453.98 KB *(keeps `zod`)* | **4.71 KB** (**94.1× smaller**) |
-| Gzipped bundle | 92.10 KB | 94.47 KB | **1.53 KB** (**60.1× smaller**) |
-| `parse` `cursor` (valid) | 257.7 ns | 21.1 ns | **12.4 ns** (**20.7× faster**) |
-| `safeParse` `cursor` (valid) | 267.9 ns | 20.1 ns | **14.2 ns** (**18.8× faster**) |
-| `safeParse` nested `patch[3]` (valid) | 1026.3 ns | 68.4 ns | **70.7 ns** (**14.5× faster**) |
-| `safeParse` `cursor` (invalid, fail-fast) | 549.1 ns | 469.8 ns | **36.4 ns** (**15.1× faster**) |
-| `stringify` `cursor` | 112.3 ns (`JSON.stringify`) | 106.4 ns (`JSON.stringify`) | **33.3 ns** (**3.4× faster**) |
+### 3-Variant Durable Object WebSocket Union (`join` | `cursor` | `patch[3]`)
 
-*(Measured locally with `bun run bench` on Bun 1.4.5, median of 5 rounds × 400k iterations, against `zod@4.6.7` in `jitless` mode and `zod-aot@0.21.9`.)*
+| Target (`workerd` V8) | Bundle (min / gz) | Cold V8 heap (**Δ vs empty**) | Post-50k heap | **OS RSS Δ/iso** | **Startup Δ/iso** | `safeParse` valid / invalid | `stringify` (`cursor`) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `empty baseline` | 0.06 KB | 782.1 KB | 782.1 KB | *(baseline)* | *(baseline)* | — | — |
+| `zod v4` | 444.58 / 92.35 KB | 2,567.7 KB (**+1,785.6 KB**) | 3,492.6 KB | **+6,810 KB** | **+29.46 ms** | 832.3 / 2,163.6 ns | 132.9 ns |
+| `zod z.compile` *(JIT)* | 444.60 / 92.37 KB | 2,871.3 KB (**+2,089.2 KB**) | 4,196.4 KB | **+7,006 KB** | **+28.06 ms** | 33.9 / 1,941.7 ns | 114.1 ns |
+| `zod-aot` *(compat:false)* | 454.76 / 94.72 KB | 2,583.9 KB (**+1,801.7 KB**) | 2,631.4 KB | **+6,904 KB** | **+21.65 ms** | **28.2** / 9,960.2 ns | 120.4 ns |
+| `valibot v1.6` | 8.53 / 2.84 KB | 870.6 KB (**+88.5 KB**) | 1,699.7 KB | **+110 KB** | ~0 ms | 724.3 / 1,492.8 ns | 229.4 ns |
+| **`turboschema` (AOT)** | **5.48 / 1.80 KB** | **795.6 KB (+13.5 KB)** | **1,042.8 KB** | **+8 KB** | **+0.38 ms** | **28.8 / 114.9 ns** | **26.1 ns** |
 
-## Workspace packages
+---
 
+## Packages
+
+### Core (`@turboschema/*` — zero dependency on Zod or Valibot)
 | Package | Path | Purpose |
 | --- | --- | --- |
-| `zod-opt` | `packages/core` | Dev/test Zod v4 wrapper + zero-dep `zod-opt/runtime` |
-| `@zod-opt/compiler` | `packages/compiler` | Pure `_zod.def` IR extractor + zero-eval JS parse/stringify emitters |
-| `@zod-opt/transform` | `packages/transform` | Bundler-agnostic AST macro rewriter + dependency-sliced evaluator |
-| `@zod-opt/vite` | `packages/vite` | Vite 6/7/8 + `@cloudflare/vite-plugin` (build-only by default) |
-| `@zod-opt/esbuild` | `packages/esbuild` | esbuild plugin |
-| `@zod-opt/bun` | `packages/bun` | Native `Bun.build` plugin |
-| `@zod-opt/rollup` | `packages/rollup` | Rollup & Rolldown plugin |
-| `@zod-opt/cli` | `packages/cli` | `zod-opt build` CLI for plain `wrangler.jsonc` `[build]` |
+| `@turboschema/ir` | `packages/ir` | Library-agnostic typed IR, fixed-point `mutates[]` purity & optionality ladder |
+| `@turboschema/runtime` | `packages/runtime` | Zero-dependency, tree-shakeable ~400 B production runtime |
+| `@turboschema/codegen` | `packages/codegen` | Optimizing parser, JSON parser, and specialized JSON stringifier emitters |
+| `@turboschema/transform` | `packages/transform` | TypeScript AST macro transform, dependency slicer, dead schema/library pruner, pluggable `SchemaFrontend` |
+| `@turboschema/vite` | `packages/vite` | Vite 6/7/8 plugin (`apply: "build"` by default) |
+| `@turboschema/esbuild` | `packages/esbuild` | esbuild plugin |
+| `@turboschema/bun` | `packages/bun` | Native `Bun.build` plugin |
+| `@turboschema/rollup` | `packages/rollup` | Rollup / Rolldown plugin |
+| `@turboschema/cli` | `packages/cli` | `turboschema build` CLI for plain Wrangler `[build]` pipelines |
+
+### Parser Frontends
+| Package | Path | Purpose |
+| --- | --- | --- |
+| **`zod-opt`** | `packages/zod-opt` | Zod v4 dev/test wrapper (`compile`, `compileJson`, `compileStringify`) + AOT extractor (`zod-opt/extractor`) |
+| **`valibot-opt`** | `packages/valibot-opt` | Valibot v1 dev/test wrapper (`compile`, `compileJson`, `compileStringify`) + AOT extractor (`valibot-opt/extractor`) |
+
+---
 
 ## Usage
 
-### 1. Wrap schemas with `compile`, `compileJson`, or `compileStringify`
+### With Zod v4 (`zod-opt`)
 
 ```ts
 import { DurableObject } from "cloudflare:workers";
-import { z } from "zod";
-import { compile, compileJson, compileStringify } from "zod-opt";
+import * as z from "zod";
+import { compile, compileStringify } from "zod-opt";
 
 const ClientMessage = z.discriminatedUnion("type", [
-  z.strictObject({
-    type: z.literal("join"),
-    roomId: z.uuid(),
-    user: z.string().min(1).max(32),
-  }),
-  z.strictObject({
-    type: z.literal("cursor"),
-    x: z.int32().min(0),
-    y: z.int32().min(0),
-  }),
+  z.strictObject({ type: z.literal("join"), user: z.string().min(1).max(32) }),
+  z.strictObject({ type: z.literal("cursor"), x: z.int32().min(0), y: z.int32().min(0) }),
 ]);
 
-const parseMessage = compileJson(ClientMessage);
-const stringifyMessage = compileStringify(ClientMessage);
+export const parseMsg = compile(ClientMessage);
+export const stringifyMsg = compileStringify(ClientMessage);
 
 export class RoomDO extends DurableObject {
-  webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer) {
-    if (typeof raw !== "string") return;
-
-    const res = parseMessage.safeParse(raw);
-    if (!res.ok) {
-      // Dev/test: includes res.zodError (full ZodError)
-      // Prod: fail-fast { ok: false, path, message }
-      ws.send(JSON.stringify({ error: res.message, path: res.path }));
-      return;
-    }
-
-    if (res.value.type === "cursor") {
-      this.broadcast(stringifyMessage(res.value));
-    }
+  webSocketMessage(_ws: WebSocket, raw: string) {
+    const res = parseMsg.safeParse(JSON.parse(raw));
+    if (!res.ok) return;
+    // res.value is strictly typed; zero-copy on strict schemas
   }
 }
 ```
 
-- **Dev & tests:** `compile()`, `compileJson()`, and `compileStringify()` delegate directly to Zod v4 and `JSON.stringify` with zero build overhead.
-- **Prod build:** The plugin evaluates the minimal AST dependency slice for each schema at build time (ignoring `cloudflare:workers` and DO classes in the same file), compiles the resolved `_zod.def` graph to flat JS, and prunes unused schema/`zod` imports.
-
-### 2. Enable the build plugin
-
-#### Vite (`@cloudflare/vite-plugin`)
+### With Valibot v1 (`valibot-opt`)
 
 ```ts
-// vite.config.ts
+import * as v from "valibot";
+import { compile, compileStringify } from "valibot-opt";
+
+const ClientMessage = v.variant("type", [
+  v.strictObject({ type: v.literal("join"), user: v.pipe(v.string(), v.minLength(1), v.maxLength(32)) }),
+  v.strictObject({ type: v.literal("cursor"), x: v.pipe(v.number(), v.safeInteger(), v.minValue(0)), y: v.pipe(v.number(), v.safeInteger(), v.minValue(0)) }),
+]);
+
+export const parseMsg = compile(ClientMessage);
+export const stringifyMsg = compileStringify(ClientMessage);
+```
+
+### Vite Config (Works for Both `zod-opt` and `valibot-opt`)
+
+```ts
 import { defineConfig } from "vite";
 import { cloudflare } from "@cloudflare/vite-plugin";
-import { zodOpt } from "@zod-opt/vite";
+import { turboschema } from "@turboschema/vite";
 
 export default defineConfig({
-  plugins: [
-    zodOpt(), // apply: "build" by default — dev stays on runtime Zod v4
-    cloudflare(),
-  ],
+  plugins: [turboschema(), cloudflare()],
 });
 ```
 
-#### esbuild
+---
 
-```ts
-import * as esbuild from "esbuild";
-import { zodOptEsbuild } from "@zod-opt/esbuild";
+## Honest Tradeoffs
 
-await esbuild.build({
-  entryPoints: ["src/worker.ts"],
-  bundle: true,
-  format: "esm",
-  external: ["cloudflare:workers"],
-  plugins: [zodOptEsbuild()],
-});
-```
+1. **Fail-fast single error in production:** Production parsers return `{ ok: false, path: "$.ops[1].key", message: "string length < 1" }` (or throw `TurboSchemaError`) on the first violation rather than collecting full multi-issue `ZodError` / Valibot issue trees. (Dev/tests keep the full native library errors.)
+2. **No arbitrary JS closures:** `.refine()`, `.superRefine()`, non-identity `.transform()`, `z.custom()`, `v.custom()`, `v.check()`, dynamic defaults/fallbacks, and stateful `/g`/`/y` regexes **hard-fail at build time** (`TurboSchemaCompileError`) — checks are never silently dropped. Pure identity branding transforms like `.transform((v): Brand => v as Brand)` and `.brand()` *are* compiled.
+3. **Static build-time schemas:** Schemas passed to `compile(...)` must be evaluable at build time via one of the bundler plugins.
+4. **No runtime schema reflection:** Compiled prod parsers are `{ parse, safeParse, is }` — run OpenAPI / JSON Schema generation at build/script time against the raw schema.
 
-## Supported Zod v4 subset & strictness guarantees
+---
 
-`zod-opt` never silently drops a check. If a schema uses an uncompilable runtime closure, compilation **fails the build** with a `ZodOptCompileError` pointing to the exact schema path.
+## Verification & Development
 
-**Supported:**
-- **Primitives & checks:** `string` (`min`, `max`, `length`, `regex`, `startsWith`, `endsWith`, `includes`, `trim`, `toLowerCase`, `toUpperCase`, `uuid`, `email`, `url`, `jwt`, `iso.datetime`, `iso.date`, `iso.time`, `iso.duration`, `ipv4`, `ipv6`, `base64`, `ulid`, `cuid2`, `nanoid`, `e164`, etc.), `number` (`int`, `int32`, `uint32`, `float32`, `float64`, `min`, `max`, `gt`, `lt`, `multipleOf`), `bigint` (`int64`, `uint64`, bounds, `multipleOf`), `boolean`, `date` (bounds), `null`, `undefined`, `void`, `nan`, `any`, `unknown`, `never`, and `z.coerce.*`.
-- **Literals & enums:** `z.literal(...)` (single & multi-value), `z.enum(...)` (string arrays & TS numeric enums).
-- **Objects & containers:** `z.object()` (strip), `z.strictObject()` (zero-copy when pure), `z.looseObject()`, `.catchall()`, `z.array()`, `z.tuple()` (with optional rest), `z.record()` / `z.partialRecord()`, `z.set()`, `z.map()`.
-- **Combinators:** `optional`, `nullable`, `nonoptional`, `readonly`, static `default` / `prefault` / `catch` (fresh mutable copies per parse), `union`, `discriminatedUnion` (explicit or auto-detected O(1) `switch`), `intersection`, schema-to-schema `pipe`, and recursive `z.lazy()`.
-
-**Intentionally rejected at build time (`ZodOptCompileError`):**
-- Arbitrary `.refine()` / `.superRefine()` / `z.custom()` closures (run domain invariants after `parse()`).
-- Arbitrary `.transform()` / custom `.overwrite()` closures.
-- Non-deterministic `.default(() => ...)` or context-dependent `.catch((ctx) => ...)` callbacks.
-- Stateful regex flags (`g`, `y`).
-
-## Development
-
-```sh
+```bash
 bun install
-bun run check        # strict TypeScript typecheck
-bun run lint         # semguard (105 rules incl. custom .semguard/rules/*.dl)
-bun run specs:check  # spock formal specs (specs/*.spock)
-bun test             # unit + fast-check differential oracle vs Zod v4 + Vite 8 & esbuild E2E tests
-bun run bench        # bundle size + throughput benchmark vs Zod v4 (jitless) & zod-aot
+bun run check          # TypeScript strict typecheck across all 11 packages
+bun run lint           # semguard architectural & safety rules (0 violations)
+spock test specs/      # Formal model-checking of sentinel unwinding & mutates[] fixpoint
+bun test               # Unit, differential oracle, AST transform fuzzer, Zod & Valibot E2E suites
+bun run fuzz           # Deep randomized Zod v4 differential fuzzer
+bun run bench:workerd  # Real native workerd bundle, V8 heap, OS RSS, startup & throughput benchmark
 ```

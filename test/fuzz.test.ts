@@ -14,13 +14,13 @@ import * as esbuild from "esbuild";
 import fc from "fast-check";
 import ts from "typescript";
 import { z } from "zod";
-import { transformSource } from "@zod-opt/transform";
+import { transformSource } from "@turboschema/transform";
 import { runFuzzCampaign, verifySchemaCase } from "./fuzz-lib.ts";
 import { buildCompiledParser, buildCompiledStringifier } from "./helpers.ts";
 
 z.config({ jitless: true });
 
-const RUNTIME_ENTRY = resolve(import.meta.dir, "../packages/core/src/runtime.ts");
+const RUNTIME_ENTRY = resolve(import.meta.dir, "../packages/runtime/src/index.ts");
 const NODE_MODULES_DIR = resolve(import.meta.dir, "../node_modules");
 
 function assertNoTsSyntaxErrors(code: string, fileName: string): void {
@@ -95,7 +95,7 @@ async function bundleAndLoadTransformed(
       {
         name: "zod-opt-test-virtual",
         setup(build) {
-          build.onResolve({ filter: /^virtual:zod-opt\// }, (args) => ({
+          build.onResolve({ filter: /^virtual:(?:turboschema|zod-opt)\// }, (args) => ({
             path: args.path,
             namespace: "zod-opt-v",
           }));
@@ -399,7 +399,7 @@ import * as zo from "zod-opt";
 import { SharedSchemas, makeEnvelope } from "./shared.ts";
 
 // Comment mentioning compile(fake) and "zod-opt"
-const __zodOpt_0 = "existing collision";
+const __turboschema_0 = "existing collision";
 const { User, Tag } = SharedSchemas;
 const InlineHelper = () => z.object({ a: z.string().trim() });
 function fnHelper(prefix: string) {
@@ -419,7 +419,7 @@ export const parseInline = zo.compile(InlineHelper());
 export const parseFn = c(fnHelper("ok_"));
 export const parseMulti = MultiParser;
 export const parseReExported = c(ReExported);
-export const collisionCheck = __zodOpt_0;
+export const collisionCheck = __turboschema_0;
 
 export function localShadow(c: (x: string) => string, zo: { compile: (x: number) => number }) {
   return c("still-works") + String(zo.compile(7));

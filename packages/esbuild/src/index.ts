@@ -1,18 +1,20 @@
 /**
- * esbuild plugin for zod-opt (for standalone esbuild or custom Wrangler build pipelines).
+ * esbuild plugin for turboschema (zod-opt, valibot-opt, custom frontends).
  */
 
 import { readFile } from "node:fs/promises";
 import type { Loader, Plugin } from "esbuild";
-import { transformSource, type ZodOptTransformOptions } from "@zod-opt/transform";
+import { transformSource, type TurboSchemaTransformOptions } from "@turboschema/transform";
 
-export interface ZodOptEsbuildOptions extends ZodOptTransformOptions {
+export interface TurboSchemaEsbuildOptions extends TurboSchemaTransformOptions {
   /** File filter regex (default: /\.[cm]?[jt]sx?$/). */
   readonly filter?: RegExp;
 }
 
-const VIRTUAL_PREFIX = "virtual:zod-opt/";
-const VIRTUAL_NS = "zod-opt-virtual";
+export type ZodOptEsbuildOptions = TurboSchemaEsbuildOptions;
+
+const VIRTUAL_PREFIX = "virtual:turboschema/";
+const VIRTUAL_NS = "turboschema-virtual";
 
 function loaderForPath(filePath: string): Loader {
   if (filePath.endsWith(".tsx")) return "tsx";
@@ -23,15 +25,15 @@ function loaderForPath(filePath: string): Loader {
   return "js";
 }
 
-export function zodOptEsbuild(options: ZodOptEsbuildOptions = {}): Plugin {
+export function turboschemaEsbuild(options: TurboSchemaEsbuildOptions = {}): Plugin {
   const filter = options.filter ?? /\.[cm]?[jt]sx?$/;
   const virtualModules = new Map<string, string>();
   const resolveDirs = new Map<string, string>();
 
   return {
-    name: "zod-opt",
+    name: "turboschema",
     setup(build) {
-      build.onResolve({ filter: /^virtual:zod-opt\// }, (args) => {
+      build.onResolve({ filter: /^virtual:turboschema\// }, (args) => {
         resolveDirs.set(args.path, args.resolveDir);
         return { path: args.path, namespace: VIRTUAL_NS };
       });
@@ -39,7 +41,7 @@ export function zodOptEsbuild(options: ZodOptEsbuildOptions = {}): Plugin {
       build.onLoad({ filter: /.*/, namespace: VIRTUAL_NS }, (args) => {
         const contents = virtualModules.get(args.path);
         if (contents === undefined) {
-          return { errors: [{ text: `[zod-opt] missing virtual module ${args.path}` }] };
+          return { errors: [{ text: `[turboschema] missing virtual module ${args.path}` }] };
         }
         return {
           contents,
@@ -70,4 +72,5 @@ export function zodOptEsbuild(options: ZodOptEsbuildOptions = {}): Plugin {
   };
 }
 
-export default zodOptEsbuild;
+export const zodOptEsbuild = turboschemaEsbuild;
+export default turboschemaEsbuild;

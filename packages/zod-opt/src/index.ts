@@ -12,15 +12,16 @@
 
 import type { $ZodType, output as ZodOutput } from "zod/v4/core";
 import {
+  TurboSchemaError,
   ZodOptError,
   type CompiledJsonParser,
   type CompiledParser,
   type ParseErr,
   type ParseOk,
   type ParseResult,
-} from "./runtime.ts";
+} from "@turboschema/runtime";
 
-export { ZodOptError };
+export { TurboSchemaError, ZodOptError };
 export type { CompiledJsonParser, CompiledParser, ParseErr, ParseOk, ParseResult };
 
 interface RuntimeZodSchema<T> {

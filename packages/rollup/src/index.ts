@@ -1,13 +1,15 @@
 /**
- * Rollup / Rolldown plugin for zod-opt.
+ * Rollup / Rolldown plugin for turboschema (zod-opt, valibot-opt, custom frontends).
  */
 
-import { transformSource, type ZodOptTransformOptions } from "@zod-opt/transform";
+import { transformSource, type TurboSchemaTransformOptions } from "@turboschema/transform";
 
-export interface ZodOptRollupOptions extends ZodOptTransformOptions {
+export interface TurboSchemaRollupOptions extends TurboSchemaTransformOptions {
   /** File extensions to transform (default: /\.[cm]?[jt]sx?$/). */
   readonly include?: RegExp;
 }
+
+export type ZodOptRollupOptions = TurboSchemaRollupOptions;
 
 export interface RollupCompatiblePlugin {
   readonly name: string;
@@ -16,15 +18,15 @@ export interface RollupCompatiblePlugin {
   transform(code: string, id: string): Promise<{ code: string; map: null } | null>;
 }
 
-const VIRTUAL_PREFIX = "virtual:zod-opt/";
+const VIRTUAL_PREFIX = "virtual:turboschema/";
 const RESOLVED_PREFIX = "\0" + VIRTUAL_PREFIX;
 
-export function zodOptRollup(options: ZodOptRollupOptions = {}): RollupCompatiblePlugin {
+export function turboschemaRollup(options: TurboSchemaRollupOptions = {}): RollupCompatiblePlugin {
   const include = options.include ?? /\.[cm]?[jt]sx?$/;
   const virtualModules = new Map<string, string>();
 
   return {
-    name: "zod-opt",
+    name: "turboschema",
 
     resolveId(id: string): string | null {
       if (id.startsWith(VIRTUAL_PREFIX)) {
@@ -61,4 +63,5 @@ export function zodOptRollup(options: ZodOptRollupOptions = {}): RollupCompatibl
   };
 }
 
-export default zodOptRollup;
+export const zodOptRollup = turboschemaRollup;
+export default turboschemaRollup;

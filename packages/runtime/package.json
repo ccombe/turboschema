@@ -1,0 +1,11 @@
+{
+  "name": "@turboschema/runtime",
+  "version": "0.1.0",
+  "description": "Zero-dependency, tree-shakeable ~400 B production runtime for turboschema compiled validators",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "license": "MIT"
+}

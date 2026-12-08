@@ -6,7 +6,7 @@
  * matching JSON.stringify() output for valid values of the schema.
  */
 
-import type { CompiledIR, ConstExprIR, IRNode, NodeId } from "./ir.ts";
+import type { CompiledIR, ConstExprIR, IRNode, NodeId } from "@turboschema/ir";
 
 export interface EmitStringifyOptions {
   /** Import specifier for zod-opt runtime helpers (default: "zod-opt/runtime"). */

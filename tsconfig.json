@@ -1,25 +1,69 @@
 {
   "compilerOptions": {
-    "target": "ES2023",
+    "target": "ES2022",
     "module": "ESNext",
     "moduleResolution": "bundler",
-    "lib": [
-      "ES2023"
-    ],
     "strict": true,
     "noUncheckedIndexedAccess": true,
-    "exactOptionalPropertyTypes": true,
-    "noImplicitOverride": true,
-    "noFallthroughCasesInSwitch": true,
-    "isolatedModules": true,
-    "verbatimModuleSyntax": true,
-    "allowImportingTsExtensions": true,
+    "exactOptionalPropertyTypes": false,
+    "esModuleInterop": true,
     "skipLibCheck": true,
-    "noEmit": true
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "types": [
+      "bun"
+    ],
+    "paths": {
+      "@turboschema/ir": [
+        "./packages/ir/src/index.ts"
+      ],
+      "@turboschema/runtime": [
+        "./packages/runtime/src/index.ts"
+      ],
+      "@turboschema/codegen": [
+        "./packages/codegen/src/index.ts"
+      ],
+      "@turboschema/transform": [
+        "./packages/transform/src/index.ts"
+      ],
+      "@turboschema/vite": [
+        "./packages/vite/src/index.ts"
+      ],
+      "@turboschema/esbuild": [
+        "./packages/esbuild/src/index.ts"
+      ],
+      "@turboschema/bun": [
+        "./packages/bun/src/index.ts"
+      ],
+      "@turboschema/rollup": [
+        "./packages/rollup/src/index.ts"
+      ],
+      "@turboschema/cli": [
+        "./packages/cli/src/index.ts"
+      ],
+      "zod-opt": [
+        "./packages/zod-opt/src/index.ts"
+      ],
+      "zod-opt/runtime": [
+        "./packages/zod-opt/src/runtime.ts"
+      ],
+      "zod-opt/extractor": [
+        "./packages/zod-opt/src/extract.ts"
+      ],
+      "valibot-opt": [
+        "./packages/valibot-opt/src/index.ts"
+      ],
+      "valibot-opt/runtime": [
+        "./packages/valibot-opt/src/runtime.ts"
+      ],
+      "valibot-opt/extractor": [
+        "./packages/valibot-opt/src/extract.ts"
+      ]
+    }
   },
   "include": [
-    "packages/*/src",
-    "test",
-    "bench"
+    "packages/*/src/**/*.ts",
+    "test/**/*.ts",
+    "bench/**/*.ts"
   ]
 }

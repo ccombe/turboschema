@@ -5,15 +5,15 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import * as esbuild from "esbuild";
 import { build as viteBuild } from "vite";
-import { zodOptBun } from "@zod-opt/bun";
-import { runBuild } from "@zod-opt/cli";
-import { zodOptEsbuild } from "@zod-opt/esbuild";
-import { zodOptRollup } from "@zod-opt/rollup";
-import { zodOpt } from "@zod-opt/vite";
+import { turboschemaBun as zodOptBun } from "@turboschema/bun";
+import { runBuild } from "@turboschema/cli";
+import { turboschemaEsbuild as zodOptEsbuild } from "@turboschema/esbuild";
+import { turboschemaRollup as zodOptRollup } from "@turboschema/rollup";
+import { turboschema as zodOpt } from "@turboschema/vite";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
-const RUNTIME_ENTRY = resolve(REPO_ROOT, "packages/core/src/runtime.ts");
-const PACKAGE_ENTRY = resolve(REPO_ROOT, "packages/core/src/index.ts");
+const RUNTIME_ENTRY = resolve(REPO_ROOT, "packages/runtime/src/index.ts");
+const PACKAGE_ENTRY = resolve(REPO_ROOT, "packages/zod-opt/src/index.ts");
 
 async function createDoFixture(): Promise<{ dir: string; entry: string }> {
   const dir = await mkdtemp(join(tmpdir(), "zod-opt-fixture-"));

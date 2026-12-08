@@ -21,7 +21,7 @@ import type {
   RegexSpec,
   SizeCheckIR,
   StringCheckIR,
-} from "./ir.ts";
+} from "@turboschema/ir";
 
 export interface EmitParseOptions {
   /** Import specifier for zod-opt runtime helpers (default: "zod-opt/runtime"). */
@@ -140,7 +140,10 @@ function isIntegerNumberFormat(checks: ReadonlyArray<NumberCheckIR>): boolean {
   return checks.some(
     (c) =>
       c.kind === "format" &&
-      (c.format === "safeint" || c.format === "int32" || c.format === "uint32"),
+      (c.format === "integer" ||
+        c.format === "safeint" ||
+        c.format === "int32" ||
+        c.format === "uint32"),
   );
 }
 
@@ -159,6 +162,7 @@ function mayAcceptUndefined(
   if (!n) return true;
   switch (n.kind) {
     case "optional":
+      return n.exact ? mayAcceptUndefined(nodes, n.inner, visited) : true;
     case "undefined":
     case "void":
     case "any":
@@ -222,7 +226,7 @@ class ParseEmitter {
     "_errPath",
     "_errMsg",
     "_fail",
-    "ZodOptError",
+    "TurboSchemaError",
   ]);
   private readonly regexes = new Map<string, string>();
   private readonly valueSets = new Map<string, string>();
@@ -329,28 +333,47 @@ class ParseEmitter {
     switch (node.kind) {
       case "string": {
         if (node.coerce) return null;
+        const utf16 = node.lengthUnit === "utf16";
         const lines: string[] = [
           `${indent}if (typeof ${vVar} !== "string") ${this.failStmt('"expected string"', propSegExpr)}`,
         ];
         for (const c of node.checks) {
           switch (c.kind) {
             case "min_length":
-              this.runtimeImports.add("_codePointLength");
-              lines.push(
-                `${indent}if (${vVar}.length < ${c.min} || (${vVar}.length < ${c.min * 2} && _codePointLength(${vVar}) < ${c.min})) ${this.failStmt(`"string length < ${c.min}"`, propSegExpr)}`,
-              );
+              if (utf16) {
+                lines.push(
+                  `${indent}if (${vVar}.length < ${c.min}) ${this.failStmt(`"string length < ${c.min}"`, propSegExpr)}`,
+                );
+              } else {
+                this.runtimeImports.add("_codePointLength");
+                lines.push(
+                  `${indent}if (${vVar}.length < ${c.min} || (${vVar}.length < ${c.min * 2} && _codePointLength(${vVar}) < ${c.min})) ${this.failStmt(`"string length < ${c.min}"`, propSegExpr)}`,
+                );
+              }
               break;
             case "max_length":
-              this.runtimeImports.add("_codePointLength");
-              lines.push(
-                `${indent}if (${vVar}.length > ${c.max} && _codePointLength(${vVar}) > ${c.max}) ${this.failStmt(`"string length > ${c.max}"`, propSegExpr)}`,
-              );
+              if (utf16) {
+                lines.push(
+                  `${indent}if (${vVar}.length > ${c.max}) ${this.failStmt(`"string length > ${c.max}"`, propSegExpr)}`,
+                );
+              } else {
+                this.runtimeImports.add("_codePointLength");
+                lines.push(
+                  `${indent}if (${vVar}.length > ${c.max} && _codePointLength(${vVar}) > ${c.max}) ${this.failStmt(`"string length > ${c.max}"`, propSegExpr)}`,
+                );
+              }
               break;
             case "length_equals":
-              this.runtimeImports.add("_codePointLength");
-              lines.push(
-                `${indent}if (${vVar}.length < ${c.length} || ${vVar}.length > ${c.length * 2} || _codePointLength(${vVar}) !== ${c.length}) ${this.failStmt(`"string length !== ${c.length}"`, propSegExpr)}`,
-              );
+              if (utf16) {
+                lines.push(
+                  `${indent}if (${vVar}.length !== ${c.length}) ${this.failStmt(`"string length !== ${c.length}"`, propSegExpr)}`,
+                );
+              } else {
+                this.runtimeImports.add("_codePointLength");
+                lines.push(
+                  `${indent}if (${vVar}.length < ${c.length} || ${vVar}.length > ${c.length * 2} || _codePointLength(${vVar}) !== ${c.length}) ${this.failStmt(`"string length !== ${c.length}"`, propSegExpr)}`,
+                );
+              }
               break;
             case "starts_with":
               lines.push(`${indent}if (!${vVar}.startsWith(${jsString(c.prefix)})) ${this.failStmt('"expected prefix"', propSegExpr)}`);
@@ -410,19 +433,26 @@ class ParseEmitter {
         if (node.coerce) return null;
         const hasIntFmt = isIntegerNumberFormat(node.checks);
         const lines: string[] = [];
-        if (!hasIntFmt) {
+        if (hasIntFmt) {
           lines.push(
-            `${indent}if (typeof ${vVar} !== "number" || !Number.isFinite(${vVar})) ${this.failStmt('"expected finite number"', propSegExpr)}`,
+            `${indent}if (typeof ${vVar} !== "number") ${this.failStmt('"expected finite number"', propSegExpr)}`,
+          );
+        } else if (node.allowInfinity) {
+          lines.push(
+            `${indent}if (typeof ${vVar} !== "number" || Number.isNaN(${vVar})) ${this.failStmt('"expected number"', propSegExpr)}`,
           );
         } else {
           lines.push(
-            `${indent}if (typeof ${vVar} !== "number") ${this.failStmt('"expected finite number"', propSegExpr)}`,
+            `${indent}if (typeof ${vVar} !== "number" || !Number.isFinite(${vVar})) ${this.failStmt('"expected finite number"', propSegExpr)}`,
           );
         }
         for (const c of node.checks) {
           switch (c.kind) {
             case "format":
               switch (c.format) {
+                case "integer":
+                  lines.push(`${indent}if (!Number.isInteger(${vVar})) ${this.failStmt('"expected integer"', propSegExpr)}`);
+                  break;
                 case "safeint":
                   lines.push(`${indent}if (!Number.isSafeInteger(${vVar})) ${this.failStmt('"expected safe integer"', propSegExpr)}`);
                   break;
@@ -502,27 +532,42 @@ class ParseEmitter {
     }
   }
 
-  private emitStringChecks(checks: ReadonlyArray<StringCheckIR>): string[] {
+  private emitStringChecks(
+    checks: ReadonlyArray<StringCheckIR>,
+    utf16 = false,
+  ): string[] {
     const lines: string[] = [];
     for (const c of checks) {
       switch (c.kind) {
         case "min_length":
-          this.runtimeImports.add("_codePointLength");
-          lines.push(
-            `  if (v.length < ${c.min} || (v.length < ${c.min * 2} && _codePointLength(v) < ${c.min})) return _fail("string length < ${c.min}");`,
-          );
+          if (utf16) {
+            lines.push(`  if (v.length < ${c.min}) return _fail("string length < ${c.min}");`);
+          } else {
+            this.runtimeImports.add("_codePointLength");
+            lines.push(
+              `  if (v.length < ${c.min} || (v.length < ${c.min * 2} && _codePointLength(v) < ${c.min})) return _fail("string length < ${c.min}");`,
+            );
+          }
           break;
         case "max_length":
-          this.runtimeImports.add("_codePointLength");
-          lines.push(
-            `  if (v.length > ${c.max} && _codePointLength(v) > ${c.max}) return _fail("string length > ${c.max}");`,
-          );
+          if (utf16) {
+            lines.push(`  if (v.length > ${c.max}) return _fail("string length > ${c.max}");`);
+          } else {
+            this.runtimeImports.add("_codePointLength");
+            lines.push(
+              `  if (v.length > ${c.max} && _codePointLength(v) > ${c.max}) return _fail("string length > ${c.max}");`,
+            );
+          }
           break;
         case "length_equals":
-          this.runtimeImports.add("_codePointLength");
-          lines.push(
-            `  if (v.length < ${c.length} || v.length > ${c.length * 2} || _codePointLength(v) !== ${c.length}) return _fail("string length !== ${c.length}");`,
-          );
+          if (utf16) {
+            lines.push(`  if (v.length !== ${c.length}) return _fail("string length !== ${c.length}");`);
+          } else {
+            this.runtimeImports.add("_codePointLength");
+            lines.push(
+              `  if (v.length < ${c.length} || v.length > ${c.length * 2} || _codePointLength(v) !== ${c.length}) return _fail("string length !== ${c.length}");`,
+            );
+          }
           break;
         case "starts_with":
           lines.push(`  if (!v.startsWith(${jsString(c.prefix)})) return _fail("expected prefix");`);
@@ -594,6 +639,9 @@ class ParseEmitter {
       switch (c.kind) {
         case "format":
           switch (c.format) {
+            case "integer":
+              lines.push(`  if (!Number.isInteger(v)) return _fail("expected integer");`);
+              break;
             case "safeint":
               lines.push(`  if (!Number.isSafeInteger(v)) return _fail("expected safe integer");`);
               break;
@@ -732,9 +780,10 @@ class ParseEmitter {
     mut: boolean,
     suppressStrict: boolean,
   ): string[] {
-    const lines: string[] = [
-      `  if (typeof v !== "object" || v === null || Array.isArray(v)) return _fail("expected object");`,
-    ];
+    const objGuard = node.acceptsArray
+      ? `  if (typeof v !== "object" || v === null) return _fail("expected object");`
+      : `  if (typeof v !== "object" || v === null || Array.isArray(v)) return _fail("expected object");`;
+    const lines: string[] = [objGuard];
 
     const effectiveMode =
       suppressStrict && node.mode.kind === "strict" ? ({ kind: "strip" } as const) : node.mode;
@@ -801,6 +850,7 @@ class ParseEmitter {
         optin === "optional" &&
         optout === "optional" &&
         propNode?.kind === "optional" &&
+        !propNode.exact &&
         this.ir.mutates[propNode.inner] !== true
           ? this.tryEmitInlineLeaf(propNode.inner, fVar, "    ", segLit)
           : null;
@@ -1006,7 +1056,7 @@ class ParseEmitter {
           lines.push(`  try { v = String(v); } catch { return _fail("expected string"); }`);
         }
         lines.push(`  if (typeof v !== "string") return _fail("expected string");`);
-        lines.push(...this.emitStringChecks(node.checks));
+        lines.push(...this.emitStringChecks(node.checks, node.lengthUnit === "utf16"));
         lines.push(`  return v;`);
         break;
 
@@ -1016,6 +1066,8 @@ class ParseEmitter {
         }
         if (isIntegerNumberFormat(node.checks)) {
           lines.push(`  if (typeof v !== "number") return _fail("expected finite number");`);
+        } else if (node.allowInfinity) {
+          lines.push(`  if (typeof v !== "number" || Number.isNaN(v)) return _fail("expected number");`);
         } else {
           lines.push(`  if (typeof v !== "number" || !Number.isFinite(v)) return _fail("expected finite number");`);
         }
@@ -1295,8 +1347,12 @@ class ParseEmitter {
 
       case "record": {
         this.useProp();
-        this.runtimeImports.add("_isPlainObject");
-        lines.push(`  if (!_isPlainObject(v)) return _fail("expected plain record object");`);
+        if (node.skipProtoKeys) {
+          lines.push(`  if (typeof v !== "object" || v === null) return _fail("expected record object");`);
+        } else {
+          this.runtimeImports.add("_isPlainObject");
+          lines.push(`  if (!_isPlainObject(v)) return _fail("expected plain record object");`);
+        }
 
         if (node.requiredKeys !== null && !node.partial) {
           const strKeys = node.requiredKeys.map((k) => String(k));
@@ -1356,19 +1412,25 @@ class ParseEmitter {
           lines.push(`  return _o;`);
         } else {
           this.usesNumKeyRegex = true;
+          const isBlocked = (kVar: string): string =>
+            node.skipProtoKeys
+              ? `${kVar} === "__proto__" || ${kVar} === "constructor" || ${kVar} === "prototype"`
+              : `${kVar} === "__proto__"`;
           if (mut || nonStrict) {
             lines.push(`  const _o = {};`);
             lines.push(`  for (const _k of Object.keys(v)) {`);
-            lines.push(`    if (_k === "__proto__") continue;`);
+            lines.push(`    if (${isBlocked("_k")}) continue;`);
             lines.push(`    let _kr = ${this.callFn(node.key)}(_k);`);
-            lines.push(`    if (_kr === _ERR && _NUM_KEY_RE.test(_k)) _kr = ${this.callFn(node.key)}(Number(_k));`);
+            if (!node.skipProtoKeys) {
+              lines.push(`    if (_kr === _ERR && _NUM_KEY_RE.test(_k)) _kr = ${this.callFn(node.key)}(Number(_k));`);
+            }
             lines.push(
               nonStrict
                 ? `    if (_kr === _ERR) continue;`
                 : `    if (_kr === _ERR) return _prop("." + _k);`,
             );
             lines.push(`    const _ok = String(_kr);`);
-            lines.push(`    if (_ok === "__proto__") continue;`);
+            lines.push(`    if (${isBlocked("_ok")}) continue;`);
             lines.push(`    const _vr = ${this.callFn(node.value)}(v[_k]);`);
             lines.push(`    if (_vr === _ERR) return _prop("." + _k);`);
             lines.push(`    ${jsDynamicPropAssign("_o", "_ok", "_vr")}`);
@@ -1378,11 +1440,14 @@ class ParseEmitter {
             lines.push(`  let _skip = false;`);
             lines.push(`  let _cm = null;`);
             lines.push(`  for (const _k of Object.keys(v)) {`);
-            lines.push(`    if (_k === "__proto__") { _skip = true; continue; }`);
+            lines.push(`    if (${isBlocked("_k")}) { _skip = true; continue; }`);
             lines.push(`    let _kr = ${this.callFn(node.key)}(_k);`);
-            lines.push(`    if (_kr === _ERR && _NUM_KEY_RE.test(_k)) _kr = ${this.callFn(node.key)}(Number(_k));`);
+            if (!node.skipProtoKeys) {
+              lines.push(`    if (_kr === _ERR && _NUM_KEY_RE.test(_k)) _kr = ${this.callFn(node.key)}(Number(_k));`);
+            }
             lines.push(`    if (_kr === _ERR) return _prop("." + _k);`);
-            lines.push(`    if (String(_kr) === "__proto__") { _skip = true; continue; }`);
+            lines.push(`    const _ok = String(_kr);`);
+            lines.push(`    if (${isBlocked("_ok")}) { _skip = true; continue; }`);
             lines.push(`    const _iv = v[_k];`);
             lines.push(`    const _vr = ${this.callFn(node.value)}(_iv);`);
             lines.push(`    if (_vr === _ERR) return _prop("." + _k);`);
@@ -1392,7 +1457,7 @@ class ParseEmitter {
             lines.push(`  if (!_skip && _cm === null && (_pr === Object.prototype || _pr === null)) return v;`);
             lines.push(`  const _o = {};`);
             lines.push(`  for (const _k of Object.keys(v)) {`);
-            lines.push(`    if (_k !== "__proto__") _o[_k] = _cm !== null && _cm.has(_k) ? _cm.get(_k) : v[_k];`);
+            lines.push(`    if (!(${isBlocked("_k")})) _o[_k] = _cm !== null && _cm.has(_k) ? _cm.get(_k) : v[_k];`);
             lines.push(`  }`);
             lines.push(`  return _o;`);
           }
@@ -1485,12 +1550,16 @@ class ParseEmitter {
       }
 
       case "optional":
-        if (this.ir.optin[node.inner] === "defaulted") {
-          lines.push(`  if (v === undefined) { const _r = ${this.callFn(node.inner)}(undefined); return _r === _ERR ? undefined : _r; }`);
+        if (node.exact) {
+          lines.push(`  return ${this.callFn(node.inner)}(v);`);
         } else {
-          lines.push(`  if (v === undefined) return undefined;`);
+          if (this.ir.optin[node.inner] === "defaulted") {
+            lines.push(`  if (v === undefined) { const _r = ${this.callFn(node.inner)}(undefined); return _r === _ERR ? undefined : _r; }`);
+          } else {
+            lines.push(`  if (v === undefined) return undefined;`);
+          }
+          lines.push(`  return ${this.callFn(node.inner)}(v);`);
         }
-        lines.push(`  return ${this.callFn(node.inner)}(v);`);
         break;
 
       case "nullable":
@@ -1534,7 +1603,15 @@ class ParseEmitter {
           this.useProp();
           const disc = node.discriminator;
           const segLit = jsString(`.${disc.key}`);
-          lines.push(`  if (typeof v !== "object" || v === null || Array.isArray(v)) return _fail("expected object");`);
+          const discAcceptsArray = node.options.some((optId) => {
+            const optNode = this.ir.nodes[optId];
+            return optNode?.kind === "object" && optNode.acceptsArray === true;
+          });
+          lines.push(
+            discAcceptsArray
+              ? `  if (typeof v !== "object" || v === null) return _fail("expected object");`
+              : `  if (typeof v !== "object" || v === null || Array.isArray(v)) return _fail("expected object");`,
+          );
           lines.push(`  if (!(${jsString(disc.key)} in v)) { _fail("missing discriminator"); return _prop(${segLit}); }`);
           lines.push(`  switch (${jsPropAccess("v", disc.key)}) {`);
           for (const c of disc.cases) {
@@ -1586,7 +1663,7 @@ class ParseEmitter {
   }
 
   emit(options: EmitParseOptions): string {
-    const runtimeSpecifier = options.runtimeSpecifier ?? "zod-opt/runtime";
+    const runtimeSpecifier = options.runtimeSpecifier ?? "@turboschema/runtime";
     const kind = options.kind ?? "parser";
 
     // Demand-driven emission from rootId: inlined leaf nodes with zero callers are never emitted!
@@ -1651,10 +1728,10 @@ class ParseEmitter {
   try {
     _parsed = JSON.parse(json);
   } catch (err) {
-    throw new ZodOptError("$", err instanceof Error ? "invalid JSON: " + err.message : "invalid JSON", { cause: err });
+    throw new TurboSchemaError("$", err instanceof Error ? "invalid JSON: " + err.message : "invalid JSON", { cause: err });
   }
   const _r = ${rootCall}(_parsed);
-  if (_r === _ERR) throw new ZodOptError("$" + _errPath, _errMsg);
+  if (_r === _ERR) throw new TurboSchemaError("$" + _errPath, _errMsg);
   return _r;
 }
 
@@ -1673,7 +1750,7 @@ export default { parse, safeParse };`;
     } else {
       exportsBlock = `export function parse(v) {
   const _r = ${rootCall}(v);
-  if (_r === _ERR) throw new ZodOptError("$" + _errPath, _errMsg);
+  if (_r === _ERR) throw new TurboSchemaError("$" + _errPath, _errMsg);
   return _r;
 }
 

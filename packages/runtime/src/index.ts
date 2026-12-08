@@ -31,17 +31,20 @@ export interface CompiledJsonParser<T> {
   safeParse(json: string): ParseResult<T>;
 }
 
-export class ZodOptError extends Error {
+export class TurboSchemaError extends Error {
   readonly path: string;
   readonly reason: string;
 
   constructor(path: string, reason: string, options?: ErrorOptions) {
     super(`${path}: ${reason}`, options);
-    this.name = "ZodOptError";
+    this.name = "TurboSchemaError";
     this.path = path;
     this.reason = reason;
   }
 }
+
+export const ZodOptError = TurboSchemaError;
+export const ValibotOptError = TurboSchemaError;
 
 /**
  * Shared failure sentinel and last-error slot for synchronous compiled parsers.

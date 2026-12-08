@@ -1,0 +1,13 @@
+{
+  "name": "@turboschema/codegen",
+  "version": "0.1.0",
+  "description": "Optimizing zero-eval JS parser & JSON stringifier emitter for @turboschema/ir",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@turboschema/ir": "workspace:*"
+  },
+  "license": "MIT"
+}

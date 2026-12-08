@@ -1,15 +1,15 @@
 #!/usr/bin/env bun
 /**
- * CLI for zod-opt — zero-Vite production compiler for plain Wrangler [build] pipelines.
+ * CLI for turboschema — zero-Vite production compiler for plain Wrangler [build] pipelines.
  *
  * Usage:
- *   zod-opt build <entry> --outfile <out.mjs> [--minify] [--external cloudflare:workers]
+ *   turboschema build <entry> --outfile <out.mjs> [--minify] [--external cloudflare:workers]
  */
 
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import * as esbuild from "esbuild";
-import { zodOptEsbuild } from "@zod-opt/esbuild";
+import { turboschemaEsbuild } from "@turboschema/esbuild";
 
 export interface BuildCliOptions {
   readonly entry: string;
@@ -36,7 +36,7 @@ export async function runBuild(opts: BuildCliOptions): Promise<{ bytes: number; 
     write: false,
     ...(opts.alias ? { alias: opts.alias } : {}),
     plugins: [
-      zodOptEsbuild({
+      turboschemaEsbuild({
         ...(opts.runtimeSpecifier ? { runtimeSpecifier: opts.runtimeSpecifier } : {}),
         ...(opts.alias ? { alias: opts.alias } : {}),
       }),
@@ -45,7 +45,7 @@ export async function runBuild(opts: BuildCliOptions): Promise<{ bytes: number; 
 
   const out = result.outputFiles?.[0];
   if (!out) {
-    throw new Error("[zod-opt] build produced no output");
+    throw new Error("[turboschema] build produced no output");
   }
 
   await mkdir(dirname(outfile), { recursive: true });
@@ -85,10 +85,10 @@ if (import.meta.main) {
   const parsed = parseArgs(process.argv.slice(2));
   if (!parsed) {
     process.stderr.write(
-      "Usage: zod-opt build <entry> --outfile <out.mjs> [--minify] [--external <pkg>]\n",
+      "Usage: turboschema build <entry> --outfile <out.mjs> [--minify] [--external <pkg>]\n",
     );
     process.exit(1);
   }
   const { bytes, outfile } = await runBuild(parsed);
-  process.stdout.write(`[zod-opt] built ${outfile} (${bytes} bytes)\n`);
+  process.stdout.write(`[turboschema] built ${outfile} (${bytes} bytes)\n`);
 }

@@ -1,30 +1,19 @@
 {
-  "name": "@zod-opt/cli",
+  "name": "@turboschema/cli",
   "version": "0.1.0",
-  "description": "Zero-Vite CLI compiler for zod-opt (for plain Wrangler [build] pipelines)",
-  "license": "MIT",
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/leostera/zod-opt.git"
-  },
-  "homepage": "https://github.com/leostera/zod-opt#readme",
+  "description": "CLI bundler (`turboschema build`) powered by esbuild + @turboschema/esbuild",
   "type": "module",
-  "files": [
-    "src"
-  ],
   "bin": {
-    "zod-opt": "./src/index.ts"
+    "turboschema": "./src/index.ts"
   },
-  "main": "./src/index.ts",
-  "types": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@zod-opt/esbuild": "workspace:*",
-    "esbuild": "^0.25.0"
+    "@turboschema/esbuild": "workspace:*"
   },
-  "publishConfig": {
-    "access": "public"
-  }
+  "peerDependencies": {
+    "esbuild": ">=0.20.0"
+  },
+  "license": "MIT"
 }

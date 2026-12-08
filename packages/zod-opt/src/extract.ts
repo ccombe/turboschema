@@ -8,14 +8,19 @@
  */
 
 import {
+  TurboSchemaCompileError,
   ZodOptCompileError,
+  finalizeIR,
+  getFiniteRecordKeys,
+  isIdentityTransform,
+  serializeConstValue,
+  toRegexSpec,
+  tryBuildDiscriminator,
   type BigIntCheckIR,
   type BigIntFormatIR,
   type CompiledIR,
   type ConstExprIR,
   type DateCheckIR,
-  type DiscriminatorCaseIR,
-  type DiscriminatorTableIR,
   type IRNode,
   type LengthCheckIR,
   type NodeId,
@@ -23,13 +28,15 @@ import {
   type NumberFormatIR,
   type ObjectModeIR,
   type ObjectPropertyIR,
-  type OptInKind,
-  type OptOutKind,
   type PrimitiveLiteral,
-  type RegexSpec,
   type SizeCheckIR,
   type StringCheckIR,
-} from "./ir.ts";
+} from "@turboschema/ir";
+import {
+  compileIRToCode,
+  type CompileTarget,
+  type CompiledModuleOutput,
+} from "@turboschema/codegen";
 
 interface RawCheckDef {
   check?: string;
@@ -138,94 +145,12 @@ function getRawSchemaDef(value: unknown): RawSchemaDef | null {
   return isRawSchemaDef(zod.def) ? zod.def : null;
 }
 
-function toRegexSpec(re: RegExp): RegexSpec {
-  if (re.flags.includes("g") || re.flags.includes("y")) {
-    throw new Error(
-      `Stateful regex flags ('g'/'y') in /${re.source}/${re.flags} are not supported in AOT mode`,
-    );
-  }
-  return { source: re.source, flags: re.flags };
-}
-
 function getZodEnumValues(entries: Record<string, string | number>): Array<string | number> {
   // Exact match to Zod v4's util.getEnumValues (filters reverse mappings of TS numeric enums)
   const numericValues = Object.values(entries).filter((v): v is number => typeof v === "number");
   return Object.entries(entries)
     .filter(([k]) => !numericValues.includes(+k))
     .map(([, v]) => v);
-}
-
-/**
- * Returns true iff `fn` is a provably side-effect-free identity function such as
- * `(value) => value`, `value => value`, `(value) => { return value; }`, or
- * `function(value) { return value; }`.
- *
- * Supports TypeScript nominal-branding transforms like
- * `z.string().regex(...).transform((v): Brand => v as Brand)` while continuing
- * to reject every non-trivial closure.
- */
-function isIdentityTransform(fn: unknown): boolean {
-  if (typeof fn !== "function") return false;
-  const src = Function.prototype.toString.call(fn).trim();
-  const arrow =
-    /^\(?\s*([A-Za-z_$][\w$]*)\s*\)?\s*=>\s*(?:\{\s*return\s+([A-Za-z_$][\w$]*)\s*;?\s*\}|\(?\s*([A-Za-z_$][\w$]*)\s*\)?)$/.exec(
-      src,
-    );
-  if (arrow) return arrow[1] === (arrow[2] ?? arrow[3]);
-  const func =
-    /^function(?:\s+[A-Za-z_$][\w$]*)?\s*\(\s*([A-Za-z_$][\w$]*)\s*\)\s*\{\s*return\s+([A-Za-z_$][\w$]*)\s*;?\s*\}$/.exec(
-      src,
-    );
-  if (func) return func[1] === func[2];
-  return false;
-}
-
-function serializeConstValue(val: unknown, path: string, seenObjs = new Set<object>()): ConstExprIR {
-  if (
-    val === null ||
-    val === undefined ||
-    typeof val === "string" ||
-    typeof val === "number" ||
-    typeof val === "boolean" ||
-    typeof val === "bigint"
-  ) {
-    return { kind: "primitive", value: val };
-  }
-  if (val instanceof Date) {
-    return { kind: "date", ms: val.getTime() };
-  }
-  if (typeof val === "object") {
-    if (seenObjs.has(val)) {
-      throw new ZodOptCompileError(path, "cyclic default/catch value cannot be serialized AOT");
-    }
-    seenObjs.add(val);
-    try {
-      if (Array.isArray(val)) {
-        return {
-          kind: "array",
-          items: val.map((item, i) => serializeConstValue(item, `${path}[${i}]`, seenObjs)),
-        };
-      }
-      const proto = Object.getPrototypeOf(val);
-      if (proto !== Object.prototype && proto !== null) {
-        throw new ZodOptCompileError(
-          path,
-          `non-plain object default/catch value (${proto?.constructor?.name ?? "unknown"}) cannot be serialized AOT`,
-        );
-      }
-      const entries: Array<readonly [string, ConstExprIR]> = [];
-      for (const [k, v] of Object.entries(val)) {
-        entries.push([k, serializeConstValue(v, `${path}.${k}`, seenObjs)]);
-      }
-      return { kind: "object", entries };
-    } finally {
-      seenObjs.delete(val);
-    }
-  }
-  throw new ZodOptCompileError(
-    path,
-    `default/catch value of type '${typeof val}' cannot be serialized AOT`,
-  );
 }
 
 function isDeepEqualConst(a: ConstExprIR, b: ConstExprIR): boolean {
@@ -596,284 +521,6 @@ function extractSizeChecks(def: RawSchemaDef, path: string): SizeCheckIR[] {
   return checks;
 }
 
-function unwrapObjectNode(
-  nodes: ReadonlyArray<IRNode | undefined>,
-  id: NodeId,
-): Extract<IRNode, { kind: "object" }> | null {
-  const node = nodes[id];
-  if (!node) return null;
-  if (node.kind === "object") return node;
-  if (node.kind === "readonly") return unwrapObjectNode(nodes, node.inner);
-  return null;
-}
-
-function extractDiscriminatorValues(
-  nodes: ReadonlyArray<IRNode | undefined>,
-  propSchemaId: NodeId,
-): Array<string | number | boolean | null> | null {
-  const node = nodes[propSchemaId];
-  if (!node) return null;
-  if (node.kind === "literal") {
-    const vals: Array<string | number | boolean | null> = [];
-    for (const v of node.values) {
-      if (
-        typeof v === "string" ||
-        (typeof v === "number" && !Number.isNaN(v)) ||
-        typeof v === "boolean" ||
-        v === null
-      ) {
-        vals.push(v);
-      } else {
-        return null;
-      }
-    }
-    return vals.length > 0 ? vals : null;
-  }
-  if (node.kind === "enum") {
-    return [...node.values];
-  }
-  if (node.kind === "null") {
-    return [null];
-  }
-  return null;
-}
-
-/**
- * Builds an O(1) switch dispatch table when a union is discriminated on a key.
- * Works both for explicit z.discriminatedUnion() AND auto-detected plain z.union()!
- */
-function tryBuildDiscriminator(
-  nodes: ReadonlyArray<IRNode | undefined>,
-  optionIds: ReadonlyArray<NodeId>,
-  explicitKey?: string,
-): DiscriminatorTableIR | null {
-  if (optionIds.length < 2) return null;
-  const objNodes: Array<{ id: NodeId; obj: Extract<IRNode, { kind: "object" }> }> = [];
-  for (const id of optionIds) {
-    const obj = unwrapObjectNode(nodes, id);
-    if (!obj) return null;
-    objNodes.push({ id, obj });
-  }
-
-  const firstObj = objNodes[0];
-  if (!firstObj) return null;
-  const candidateKeys: string[] = explicitKey
-    ? [explicitKey]
-    : firstObj.obj.properties.map((p) => p.key);
-
-  for (const key of candidateKeys) {
-    if (key === "__proto__") continue;
-    const seen = new Set<string | number | boolean | null>();
-    const cases: DiscriminatorCaseIR[] = [];
-    let valid = true;
-
-    for (const { id, obj } of objNodes) {
-      const prop = obj.properties.find((p) => p.key === key);
-      if (!prop) {
-        valid = false;
-        break;
-      }
-      const vals = extractDiscriminatorValues(nodes, prop.schema);
-      if (!vals) {
-        valid = false;
-        break;
-      }
-      for (const v of vals) {
-        if (seen.has(v)) {
-          valid = false;
-          break;
-        }
-        seen.add(v);
-        cases.push({ value: v, target: id });
-      }
-      if (!valid) break;
-    }
-
-    if (valid && cases.length > 0) {
-      return { key, cases };
-    }
-  }
-  return null;
-}
-
-function getFiniteRecordKeys(
-  nodes: ReadonlyArray<IRNode | undefined>,
-  keyNodeId: NodeId,
-): Array<string | number> | null {
-  const node = nodes[keyNodeId];
-  if (!node) return null;
-  if (node.kind === "enum") {
-    return [...node.values];
-  }
-  if (node.kind === "literal") {
-    const keys: Array<string | number> = [];
-    for (const v of node.values) {
-      if (typeof v === "string" || typeof v === "number") {
-        keys.push(v);
-      }
-    }
-    return keys.length === node.values.length ? keys : null;
-  }
-  return null;
-}
-
-function computeOptionality(nodes: ReadonlyArray<IRNode>): {
-  optin: OptInKind[];
-  optout: OptOutKind[];
-} {
-  const optin = new Array<OptInKind>(nodes.length).fill(undefined);
-  const optout = new Array<OptOutKind>(nodes.length).fill(undefined);
-
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (const [i, n] of nodes.entries()) {
-      let nextIn: OptInKind = optin[i];
-      let nextOut: OptOutKind = optout[i];
-
-      switch (n.kind) {
-        case "optional":
-          nextIn = optin[n.inner] === "defaulted" ? "defaulted" : "optional";
-          nextOut = "optional";
-          break;
-        case "default":
-        case "prefault":
-          nextIn = "defaulted";
-          nextOut = undefined;
-          break;
-        case "catch":
-          nextIn = optin[n.inner] === "defaulted" ? "defaulted" : "optional";
-          nextOut = optout[n.inner];
-          break;
-        case "nullable":
-        case "readonly":
-          nextIn = optin[n.inner];
-          nextOut = optout[n.inner];
-          break;
-        case "pipe":
-          nextIn = optin[n.in];
-          nextOut = optout[n.out];
-          break;
-        case "union": {
-          let uIn: OptInKind = undefined;
-          let uOut: OptOutKind = undefined;
-          for (const opt of n.options) {
-            const oi = optin[opt];
-            if (oi === "defaulted") uIn = "defaulted";
-            else if (oi === "optional" && uIn === undefined) uIn = "optional";
-            if (optout[opt] === "optional") uOut = "optional";
-          }
-          nextIn = uIn;
-          nextOut = uOut;
-          break;
-        }
-        default:
-          nextIn = undefined;
-          nextOut = undefined;
-          break;
-      }
-
-      if (nextIn !== optin[i] || nextOut !== optout[i]) {
-        optin[i] = nextIn;
-        optout[i] = nextOut;
-        changed = true;
-      }
-    }
-  }
-
-  return { optin, optout };
-}
-
-function computeMutates(nodes: ReadonlyArray<IRNode>, optin: ReadonlyArray<OptInKind>): boolean[] {
-  const mutates = new Array<boolean>(nodes.length).fill(false);
-
-  for (const [i, n] of nodes.entries()) {
-    switch (n.kind) {
-      case "string":
-        if (n.coerce || n.checks.some((c) => c.kind === "overwrite" || c.kind === "url")) {
-          mutates[i] = true;
-        }
-        break;
-      case "number":
-      case "bigint":
-      case "boolean":
-      case "date":
-        if (n.coerce) mutates[i] = true;
-        break;
-      case "object":
-        if (n.mode.kind === "strip" || n.properties.some((p) => p.key === "__proto__")) {
-          mutates[i] = true;
-        }
-        break;
-      case "tuple": {
-        const lastItem = n.items[n.items.length - 1];
-        if (lastItem !== undefined && optin[lastItem] !== undefined) {
-          mutates[i] = true;
-        }
-        break;
-      }
-      case "default":
-      case "prefault":
-      case "catch":
-      case "readonly":
-      case "intersection":
-      case "pipe":
-        mutates[i] = true;
-        break;
-      default:
-        break;
-    }
-  }
-
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (const [i, n] of nodes.entries()) {
-      if (mutates[i]) continue;
-      let m = false;
-      switch (n.kind) {
-        case "object":
-          m =
-            n.properties.some((p) => mutates[p.schema]) ||
-            (n.mode.kind === "catchall" && mutates[n.mode.schema] === true);
-          break;
-        case "array":
-          m = mutates[n.element] === true;
-          break;
-        case "tuple":
-          m =
-            n.items.some((id) => mutates[id]) || (n.rest !== null && mutates[n.rest] === true);
-          break;
-        case "record":
-          m = mutates[n.key] === true || mutates[n.value] === true;
-          break;
-        case "set":
-          m = mutates[n.value] === true;
-          break;
-        case "map":
-          m = mutates[n.key] === true || mutates[n.value] === true;
-          break;
-        case "optional":
-        case "nullable":
-        case "nonoptional":
-          m = mutates[n.inner] === true;
-          break;
-        case "union":
-          m = n.options.some((id) => mutates[id]);
-          break;
-        default:
-          break;
-      }
-      if (m) {
-        mutates[i] = true;
-        changed = true;
-      }
-    }
-  }
-
-  return mutates;
-}
-
 export function extractIR(schema: unknown): CompiledIR {
   const nodes: Array<IRNode | undefined> = [];
   const seen = new Map<object, NodeId>();
@@ -1189,15 +836,41 @@ export function extractIR(schema: unknown): CompiledIR {
   }
 
   const rootId = visit(schema, "$");
-
-  const finalized: IRNode[] = nodes.map((n, idx) => {
-    if (!n) {
-      throw new ZodOptCompileError("$", `internal compiler error: unresolved IR node ${idx}`);
-    }
-    return n;
-  });
-
-  const { optin, optout } = computeOptionality(finalized);
-  const mutates = computeMutates(finalized, optin);
-  return { rootId, nodes: finalized, mutates, optin, optout };
+  return finalizeIR(rootId, nodes);
 }
+
+export const extractZodIR = extractIR;
+export { TurboSchemaCompileError, ZodOptCompileError };
+
+export function isZodSchema(value: unknown): boolean {
+  return getRawSchemaDef(value) !== null;
+}
+
+export function compileSchemaToCode(
+  schema: unknown,
+  options: { readonly target: CompileTarget; readonly runtimeSpecifier?: string },
+): CompiledModuleOutput {
+  const ir = extractZodIR(schema);
+  return compileIRToCode(ir, {
+    target: options.target,
+    runtimeSpecifier: options.runtimeSpecifier ?? "zod-opt/runtime",
+  });
+}
+
+export const compileZodToCode = compileSchemaToCode;
+
+export const zodFrontend = {
+  name: "zod-opt",
+  packageNames: ["zod-opt"],
+  schemaImportSpecifiers: [
+    "zod",
+    "zod/v4",
+    "zod/mini",
+    "zod/v4-mini",
+    "zod/v4/mini",
+    "zod/v4/classic",
+  ],
+  defaultRuntimeSpecifier: "zod-opt/runtime",
+  match: isZodSchema,
+  extract: extractZodIR,
+} as const;
