@@ -407,6 +407,98 @@ function collectRemainingRefs(
   return refs;
 }
 
+const ZOD_SPECIFIERS = new Set([
+  "zod",
+  "zod/v4",
+  "zod/mini",
+  "zod/v4-mini",
+  "zod/v4/mini",
+  "zod/v4/classic",
+]);
+
+function collectZodImportBindings(sf: ts.SourceFile): Set<string> {
+  const names = new Set<string>();
+  for (const stmt of sf.statements) {
+    if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier)) continue;
+    if (!ZOD_SPECIFIERS.has(stmt.moduleSpecifier.text)) continue;
+    const clause = stmt.importClause;
+    if (!clause || clause.isTypeOnly) continue;
+    if (clause.name) names.add(clause.name.text);
+    if (clause.namedBindings) {
+      if (ts.isNamespaceImport(clause.namedBindings)) {
+        names.add(clause.namedBindings.name.text);
+      } else if (ts.isNamedImports(clause.namedBindings)) {
+        for (const el of clause.namedBindings.elements) {
+          if (!el.isTypeOnly) names.add(el.name.text);
+        }
+      }
+    }
+  }
+  return names;
+}
+
+function isPureZodArg(expr: ts.Expression, zodBindings: ReadonlySet<string>): boolean {
+  if (
+    ts.isStringLiteral(expr) ||
+    ts.isNoSubstitutionTemplateLiteral(expr) ||
+    ts.isNumericLiteral(expr) ||
+    ts.isRegularExpressionLiteral(expr) ||
+    expr.kind === ts.SyntaxKind.TrueKeyword ||
+    expr.kind === ts.SyntaxKind.FalseKeyword ||
+    expr.kind === ts.SyntaxKind.NullKeyword ||
+    ts.isIdentifier(expr)
+  ) {
+    return true;
+  }
+  if (ts.isPrefixUnaryExpression(expr)) {
+    return isPureZodArg(expr.operand, zodBindings);
+  }
+  if (ts.isParenthesizedExpression(expr)) {
+    return isPureZodArg(expr.expression, zodBindings);
+  }
+  if (ts.isAsExpression(expr) || ts.isSatisfiesExpression(expr)) {
+    return isPureZodArg(expr.expression, zodBindings);
+  }
+  if (ts.isPropertyAccessExpression(expr)) {
+    return isPureZodArg(expr.expression, zodBindings);
+  }
+  if (ts.isArrayLiteralExpression(expr)) {
+    return expr.elements.every((el) =>
+      ts.isSpreadElement(el) ? isPureZodArg(el.expression, zodBindings) : isPureZodArg(el, zodBindings),
+    );
+  }
+  if (ts.isObjectLiteralExpression(expr)) {
+    return expr.properties.every((prop) => {
+      if (ts.isPropertyAssignment(prop)) return isPureZodArg(prop.initializer, zodBindings);
+      if (ts.isShorthandPropertyAssignment(prop)) return true;
+      if (ts.isSpreadAssignment(prop)) return isPureZodArg(prop.expression, zodBindings);
+      return false;
+    });
+  }
+  return isPureZodSchemaExpr(expr, zodBindings);
+}
+
+/**
+ * Returns true iff `expr` is a pure Zod schema builder call chain rooted in a
+ * direct import from `zod` (or `zod/mini` / `zod/v4`), with no arbitrary
+ * non-Zod function calls inside its arguments.
+ */
+function isPureZodSchemaExpr(expr: ts.Expression, zodBindings: ReadonlySet<string>): boolean {
+  if (zodBindings.size === 0) return false;
+  if (ts.isParenthesizedExpression(expr) || ts.isAsExpression(expr) || ts.isSatisfiesExpression(expr)) {
+    return isPureZodSchemaExpr(expr.expression, zodBindings);
+  }
+  if (!ts.isCallExpression(expr)) return false;
+  if (!expr.arguments.every((arg) => isPureZodArg(arg, zodBindings))) return false;
+
+  let callee: ts.Expression = expr.expression;
+  while (ts.isPropertyAccessExpression(callee)) {
+    callee = callee.expression;
+  }
+  if (ts.isIdentifier(callee)) return zodBindings.has(callee.text);
+  return isPureZodSchemaExpr(callee, zodBindings);
+}
+
 function applyTextEdits(source: string, edits: TextEdit[]): string {
   const sorted = [...edits].sort((a, b) => b.start - a.start);
   let out = source;
@@ -486,7 +578,9 @@ export async function transformSource(
   }
 
   // Iteratively prune non-exported local schema declarations & imports that were ONLY
-  // used by replaced compile() calls, so bundlers can tree-shake `zod` 100% cleanly.
+  // used by replaced compile() calls — plus unused non-exported sibling pure `z.*`
+  // builder declarations in the same file — so bundlers tree-shake `zod` 100% cleanly.
+  const zodBindings = collectZodImportBindings(sf);
   const prunedStmts = new Set<ts.Statement>();
   let changed = true;
   while (changed) {
@@ -506,7 +600,10 @@ export async function transformSource(
         if (!decl) continue;
         if (!ts.isIdentifier(decl.name)) continue;
         const name = decl.name.text;
-        if (candidatePruneNames.has(name) && !remaining.has(name)) {
+        const canPrune =
+          candidatePruneNames.has(name) ||
+          (decl.initializer !== undefined && isPureZodSchemaExpr(decl.initializer, zodBindings));
+        if (canPrune && !remaining.has(name)) {
           prunedStmts.add(stmt);
           changed = true;
         }
@@ -528,7 +625,8 @@ export async function transformSource(
         if (importedNames.length === 0) continue;
 
         const isRelevantImport =
-          importDecls.has(stmt) || importedNames.some((n) => candidatePruneNames.has(n));
+          importDecls.has(stmt) ||
+          importedNames.some((n) => candidatePruneNames.has(n) || zodBindings.has(n));
         if (isRelevantImport && importedNames.every((n) => !remaining.has(n))) {
           prunedStmts.add(stmt);
           changed = true;

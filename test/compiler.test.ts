@@ -253,6 +253,35 @@ describe("zod-opt compiler — objects, containers, combinators", () => {
     });
   });
 
+  test("compiles pure identity branding .transform((v) => v) and .brand() cleanly", async () => {
+    const ArrowId = z
+      .string()
+      .regex(/^[a-z0-9]{4}$/)
+      .transform((value) => value);
+    const BlockId = z.number().int().positive().transform((v) => {
+      return v;
+    });
+    const FnId = z.string().min(1).transform(function (v) {
+      return v;
+    });
+    const Branded = z.string().min(2).brand<"AccountId">();
+
+    const Combined = z.strictObject({
+      a: ArrowId,
+      b: BlockId,
+      c: FnId,
+      d: Branded,
+    });
+
+    const { parser } = await buildCompiledParser(Combined);
+    const valid = { a: "ab12", b: 7, c: "ok", d: "hi" };
+    // Zero-copy preserved through identity branding
+    const parsed = parser.parse(valid);
+    expect(Object.is(parsed, valid)).toBe(true);
+    expect(parser.safeParse({ ...valid, a: "BAD!" })).toMatchObject({ ok: false, path: "$.a" });
+    expect(parser.safeParse({ ...valid, b: 0 })).toMatchObject({ ok: false, path: "$.b" });
+  });
+
   test("compileJson parses valid JSON and reports invalid JSON cleanly", async () => {
     const S = z.strictObject({ op: z.literal("inc"), by: z.int32() });
     const { parser } = await buildCompiledJsonParser(S);
@@ -271,6 +300,18 @@ describe("zod-opt compiler — strict fail-fast build-time errors", () => {
     expect(() => compileSchemaToCode(z.string().transform((s) => s.length), { target: "parser" })).toThrow(
       ZodOptCompileError,
     );
+    expect(() =>
+      compileSchemaToCode(
+        z.string().transform((v) => v).refine((v) => v.length > 0),
+        { target: "parser" },
+      ),
+    ).toThrow(ZodOptCompileError);
+    expect(() =>
+      compileSchemaToCode(
+        z.string().transform(async (v) => v),
+        { target: "parser" },
+      ),
+    ).toThrow(ZodOptCompileError);
     expect(() => compileSchemaToCode(z.custom<string>((v) => typeof v === "string"), { target: "parser" })).toThrow(
       ZodOptCompileError,
     );

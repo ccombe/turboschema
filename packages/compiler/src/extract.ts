@@ -153,6 +153,31 @@ function getZodEnumValues(entries: Record<string, string | number>): Array<strin
     .map(([, v]) => v);
 }
 
+/**
+ * Returns true iff `fn` is a provably side-effect-free identity function such as
+ * `(value) => value`, `value => value`, `(value) => { return value; }`, or
+ * `function(value) { return value; }`.
+ *
+ * Supports TypeScript nominal-branding transforms like
+ * `z.string().regex(...).transform((v): Brand => v as Brand)` while continuing
+ * to reject every non-trivial closure.
+ */
+function isIdentityTransform(fn: unknown): boolean {
+  if (typeof fn !== "function") return false;
+  const src = Function.prototype.toString.call(fn).trim();
+  const arrow =
+    /^\(?\s*([A-Za-z_$][\w$]*)\s*\)?\s*=>\s*(?:\{\s*return\s+([A-Za-z_$][\w$]*)\s*;?\s*\}|\(?\s*([A-Za-z_$][\w$]*)\s*\)?)$/.exec(
+      src,
+    );
+  if (arrow) return arrow[1] === (arrow[2] ?? arrow[3]);
+  const func =
+    /^function(?:\s+[A-Za-z_$][\w$]*)?\s*\(\s*([A-Za-z_$][\w$]*)\s*\)\s*\{\s*return\s+([A-Za-z_$][\w$]*)\s*;?\s*\}$/.exec(
+      src,
+    );
+  if (func) return func[1] === func[2];
+  return false;
+}
+
 function serializeConstValue(val: unknown, path: string, seenObjs = new Set<object>()): ConstExprIR {
   if (
     val === null ||
@@ -811,6 +836,17 @@ export function extractIR(schema: unknown): CompiledIR {
       }
       nodes[id] = targetNode;
       return id;
+    }
+
+    if (def.type === "pipe") {
+      const outDef = getRawSchemaDef(def.out);
+      if (outDef?.type === "transform" && isIdentityTransform(outDef.transform)) {
+        assertNoUnsupportedChecks(def, path);
+        assertNoUnsupportedChecks(outDef, `${path}(out)`);
+        const innerId = visit(def.in, path);
+        seen.set(raw, innerId);
+        return innerId;
+      }
     }
 
     const id = nodes.length;

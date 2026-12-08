@@ -48,6 +48,9 @@ import { z } from "zod";
 import { compile, compileJson, compileStringify } from "zod-opt";
 import { ClientMessage } from "./schemas.ts";
 
+// Unused sibling pure Zod schema in the same file — must be pruned so zod tree-shakes to 0 B.
+const UnusedSibling = z.object({ unused: z.string().min(1) });
+
 const LocalPing = z.strictObject({
   type: z.literal("ping"),
   seq: z.int32().min(0),
