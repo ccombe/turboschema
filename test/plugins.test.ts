@@ -5,12 +5,15 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import * as esbuild from "esbuild";
 import { build as viteBuild } from "vite";
-import { zodOptEsbuild } from "../src/plugins/esbuild.ts";
-import { zodOpt } from "../src/plugins/vite.ts";
+import { zodOptBun } from "@zod-opt/bun";
+import { runBuild } from "@zod-opt/cli";
+import { zodOptEsbuild } from "@zod-opt/esbuild";
+import { zodOptRollup } from "@zod-opt/rollup";
+import { zodOpt } from "@zod-opt/vite";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
-const RUNTIME_ENTRY = resolve(REPO_ROOT, "src/runtime.ts");
-const PACKAGE_ENTRY = resolve(REPO_ROOT, "src/index.ts");
+const RUNTIME_ENTRY = resolve(REPO_ROOT, "packages/core/src/runtime.ts");
+const PACKAGE_ENTRY = resolve(REPO_ROOT, "packages/core/src/index.ts");
 
 async function createDoFixture(): Promise<{ dir: string; entry: string }> {
   const dir = await mkdtemp(join(tmpdir(), "zod-opt-fixture-"));
@@ -231,6 +234,96 @@ describe("zod-opt build plugins — end-to-end Durable Object bundling", () => {
       expect(mod.parseClient.is({ type: "cursor", x: 5, y: "bad" })).toBe(false);
       expect(mod.parsePingJson.parse('{"type":"ping","seq":0}')).toEqual({ type: "ping", seq: 0 });
       expect(mod.stringifyClient(msg)).toBe('{"type":"cursor","x":5,"y":9}');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("Bun.build plugin (@zod-opt/bun) compiles schemas and drops zod completely", async () => {
+    const { dir, entry } = await createDoFixture();
+    try {
+      const res = await Bun.build({
+        entrypoints: [entry],
+        format: "esm",
+        target: "browser",
+        external: ["cloudflare:workers"],
+        plugins: [
+          zodOptBun({
+            runtimeSpecifier: RUNTIME_ENTRY,
+          }),
+        ],
+      });
+      expect(res.success).toBe(true);
+      const artifact = res.outputs[0];
+      if (!artifact) throw new Error("Bun.build produced no output");
+      const bundleCode = await artifact.text();
+      assertCleanProdBundle(bundleCode);
+
+      const runnable = bundleCode.replace(
+        /import\s*\{\s*DurableObject\s*\}\s*from\s*["']cloudflare:workers["'];?/,
+        "class DurableObject {}",
+      );
+      const outPath = join(dir, "bundle-bun.mjs");
+      await writeFile(outPath, runnable, "utf8");
+      const rawMod: unknown = await import(pathToFileURL(outPath).href);
+      if (!isBundledWorkerExports(rawMod)) {
+        throw new Error("bun bundle missing expected exports");
+      }
+      expect(rawMod.parseClient.is({ type: "cursor", x: 1, y: 2 })).toBe(true);
+      expect(rawMod.parseClient.is({ type: "cursor", x: -1, y: 2 })).toBe(false);
+      expect(rawMod.parsePingJson.parse('{"type":"ping","seq":7}')).toEqual({
+        type: "ping",
+        seq: 7,
+      });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("Rollup/Rolldown plugin (@zod-opt/rollup) + CLI (@zod-opt/cli) produce clean bundles", async () => {
+    const { dir, entry } = await createDoFixture();
+    try {
+      // 1. Verify @zod-opt/rollup works directly inside Vite 8 / Rolldown
+      const rollupOut = await viteBuild({
+        root: dir,
+        logLevel: "silent",
+        resolve: {
+          alias: {
+            "zod-opt/runtime": RUNTIME_ENTRY,
+            "zod-opt": PACKAGE_ENTRY,
+          },
+        },
+        plugins: [zodOptRollup({ runtimeSpecifier: RUNTIME_ENTRY })],
+        build: {
+          outDir: join(dir, "dist-rollup"),
+          minify: false,
+          lib: { entry, formats: ["es"], fileName: "worker" },
+          rollupOptions: { external: ["cloudflare:workers"] },
+        },
+      });
+      const first = Array.isArray(rollupOut) ? rollupOut[0] : rollupOut;
+      if (!first || !("output" in first)) throw new Error("expected RollupOutput");
+      const chunk = first.output.find((item) => item.type === "chunk");
+      if (!chunk || chunk.type !== "chunk") throw new Error("expected JS chunk");
+      assertCleanProdBundle(chunk.code);
+
+      // 2. Verify @zod-opt/cli runBuild produces a clean minified bundle
+      const cliOutfile = join(dir, "dist-cli/worker.mjs");
+      const built = await runBuild({
+        entry,
+        outfile: cliOutfile,
+        minify: true,
+        externals: ["cloudflare:workers"],
+        runtimeSpecifier: RUNTIME_ENTRY,
+        alias: {
+          "zod-opt": PACKAGE_ENTRY,
+          "zod-opt/runtime": RUNTIME_ENTRY,
+        },
+      });
+      expect(built.bytes).toBeGreaterThan(200);
+      expect(built.bytes).toBeLessThan(15_000);
+      const cliCode = await Bun.file(cliOutfile).text();
+      assertCleanProdBundle(cliCode);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

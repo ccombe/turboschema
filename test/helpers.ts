@@ -4,10 +4,10 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { $ZodType, output as ZodOutput } from "zod/v4/core";
-import { compileSchemaToCode } from "../src/compiler/index.ts";
-import type { CompiledJsonParser, CompiledParser } from "../src/runtime.ts";
+import { compileSchemaToCode } from "@zod-opt/compiler";
+import type { CompiledJsonParser, CompiledParser } from "zod-opt/runtime";
 
-const RUNTIME_URL = pathToFileURL(resolve(import.meta.dir, "../src/runtime.ts")).href;
+const RUNTIME_URL = pathToFileURL(resolve(import.meta.dir, "../packages/core/src/runtime.ts")).href;
 let seq = 0;
 
 async function loadDefaultExport(code: string): Promise<unknown> {

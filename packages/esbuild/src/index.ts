@@ -4,7 +4,7 @@
 
 import { readFile } from "node:fs/promises";
 import type { Loader, Plugin } from "esbuild";
-import { transformSource, type ZodOptTransformOptions } from "./transform.ts";
+import { transformSource, type ZodOptTransformOptions } from "@zod-opt/transform";
 
 export interface ZodOptEsbuildOptions extends ZodOptTransformOptions {
   /** File filter regex (default: /\.[cm]?[jt]sx?$/). */

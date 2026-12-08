@@ -21,10 +21,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
-import {
-  compileSchemaToCode,
-  type CompileTarget,
-} from "../compiler/index.ts";
+import { compileSchemaToCode, type CompileTarget } from "@zod-opt/compiler";
 
 export interface ZodOptTransformOptions {
   /** Package name to intercept macro imports from (default: "zod-opt"). */

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { z } from "zod";
-import { ZodOptCompileError, compileSchemaToCode } from "../src/compiler/index.ts";
-import { ZodOptError, compile, compileJson, compileStringify } from "../src/index.ts";
+import { ZodOptCompileError, compileSchemaToCode } from "@zod-opt/compiler";
+import { ZodOptError, compile, compileJson, compileStringify } from "zod-opt";
 import { buildCompiledJsonParser, buildCompiledParser } from "./helpers.ts";
 
 describe("zod-opt compiler — primitives & formats", () => {

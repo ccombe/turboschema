@@ -1,0 +1,27 @@
+{
+  "name": "zod-opt",
+  "version": "0.1.0",
+  "description": "Ahead-of-time optimizing compiler for Zod v4 schemas targeting Cloudflare Durable Objects and Workers",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/leostera/zod-opt.git"
+  },
+  "homepage": "https://github.com/leostera/zod-opt#readme",
+  "type": "module",
+  "files": [
+    "src"
+  ],
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./runtime": "./src/runtime.ts"
+  },
+  "peerDependencies": {
+    "zod": "^4.0.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

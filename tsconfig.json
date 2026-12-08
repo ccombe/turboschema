@@ -18,7 +18,7 @@
     "noEmit": true
   },
   "include": [
-    "src",
+    "packages/*/src",
     "test",
     "bench"
   ]
