@@ -6,7 +6,11 @@
  */
 
 import type { CompiledIR } from "@turboschema/ir";
-import { emitParserModule, type EmitParseOptions } from "./emit-parse.ts";
+import {
+  emitParserModule,
+  type EmitParseOptions,
+  type ParserResultStyle,
+} from "./emit-parse.ts";
 import { emitStringifierModule, type EmitStringifyOptions } from "./emit-stringify.ts";
 
 export {
@@ -14,6 +18,7 @@ export {
   emitStringifierModule,
   type EmitParseOptions,
   type EmitStringifyOptions,
+  type ParserResultStyle,
 };
 
 export type CompileTarget = "parser" | "json" | "stringify";
@@ -21,6 +26,7 @@ export type CompileTarget = "parser" | "json" | "stringify";
 export interface CompileIRToCodeOptions {
   readonly target: CompileTarget;
   readonly runtimeSpecifier?: string;
+  readonly resultStyle?: ParserResultStyle;
 }
 
 export interface CompiledModuleOutput {
@@ -38,6 +44,10 @@ export function compileIRToCode(
   }
   return {
     ir,
-    code: emitParserModule(ir, { runtimeSpecifier, kind: options.target }),
+    code: emitParserModule(ir, {
+      runtimeSpecifier,
+      kind: options.target,
+      resultStyle: options.resultStyle,
+    }),
   };
 }

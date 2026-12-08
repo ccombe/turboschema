@@ -31,15 +31,22 @@ export interface CompiledJsonParser<T> {
   safeParse(json: string): ParseResult<T>;
 }
 
+export interface TurboSchemaIssue {
+  readonly path: string;
+  readonly message: string;
+}
+
 export class TurboSchemaError extends Error {
   readonly path: string;
   readonly reason: string;
+  readonly issues: readonly TurboSchemaIssue[];
 
   constructor(path: string, reason: string, options?: ErrorOptions) {
     super(`${path}: ${reason}`, options);
     this.name = "TurboSchemaError";
     this.path = path;
     this.reason = reason;
+    this.issues = [{ path, message: reason }];
   }
 }
 

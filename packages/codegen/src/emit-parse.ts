@@ -23,11 +23,20 @@ import type {
   StringCheckIR,
 } from "@turboschema/ir";
 
+export type ParserResultStyle = "turboschema" | "zod" | "valibot";
+
 export interface EmitParseOptions {
-  /** Import specifier for zod-opt runtime helpers (default: "zod-opt/runtime"). */
+  /** Import specifier for turboschema runtime helpers (default: "@turboschema/runtime"). */
   readonly runtimeSpecifier?: string;
   /** Target export kind: "parser" (compile) or "json" (compileJson). */
   readonly kind?: "parser" | "json";
+  /**
+   * Return shape for safeParse():
+   * - "turboschema" (default): { ok: true, value } | { ok: false, path, message }
+   * - "zod": { success: true, data } | { success: false, error: TurboSchemaError }
+   * - "valibot": { success: true, output } | { success: false, issues: [{ path, message }] }
+   */
+  readonly resultStyle?: ParserResultStyle;
 }
 
 const PROTO_KEYS = new Set<string>([
@@ -1665,6 +1674,7 @@ class ParseEmitter {
   emit(options: EmitParseOptions): string {
     const runtimeSpecifier = options.runtimeSpecifier ?? "@turboschema/runtime";
     const kind = options.kind ?? "parser";
+    const resultStyle = options.resultStyle ?? "turboschema";
 
     // Demand-driven emission from rootId: inlined leaf nodes with zero callers are never emitted!
     this.calledFns.add(this.ir.rootId);
@@ -1756,7 +1766,13 @@ export default { parse, safeParse };`;
 
 export function safeParse(v) {
   const _r = ${rootCall}(v);
-  return _r === _ERR ? { ok: false, path: "$" + _errPath, message: _errMsg } : { ok: true, value: _r };
+  ${
+    resultStyle === "zod"
+      ? `return _r === _ERR ? { success: false, error: new TurboSchemaError("$" + _errPath, _errMsg) } : { success: true, data: _r };`
+      : resultStyle === "valibot"
+        ? `return _r === _ERR ? { success: false, issues: [{ path: "$" + _errPath, message: _errMsg }] } : { success: true, output: _r };`
+        : `return _r === _ERR ? { ok: false, path: "$" + _errPath, message: _errMsg } : { ok: true, value: _r };`
+  }
 }
 
 export function is(v) {

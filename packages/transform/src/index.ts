@@ -17,12 +17,17 @@
  */
 
 import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import { rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
-import { compileIRToCode, type CompileTarget } from "@turboschema/codegen";
+import {
+  compileIRToCode,
+  type CompileTarget,
+  type ParserResultStyle,
+} from "@turboschema/codegen";
 import { TurboSchemaCompileError, type CompiledIR } from "@turboschema/ir";
 
 export interface SchemaFrontend {
@@ -34,9 +39,25 @@ export interface SchemaFrontend {
   extract(schema: unknown): CompiledIR;
 }
 
+export type UnsupportedBehavior = "fallback" | "warn" | "error";
+
 export interface TurboSchemaTransformOptions {
   /** Schema frontends to activate (default: auto-loads zod-opt and/or valibot-opt on demand). */
   readonly frontends?: ReadonlyArray<SchemaFrontend>;
+  /**
+   * Automatically optimize native Zod (`schema.parse(x)`, `schema.safeParse(x)`) and
+   * Valibot (`v.parse(schema, x)`, `v.safeParse(schema, x)`, `v.is(schema, x)`) calls
+   * with zero changes to app code (default: true).
+   */
+  readonly auto?: boolean;
+  /**
+   * How auto-mode handles uncompilable schemas (e.g. `.refine()`, `v.check()`, dynamic closures):
+   * - "fallback" (default): leave that call on the native library
+   * - "warn": log a warning and leave that call on the native library
+   * - "error": fail the build with TurboSchemaCompileError
+   * Explicit `compile()` / `compileJson()` / `compileStringify()` macro calls always fail loudly.
+   */
+  readonly onUnsupported?: UnsupportedBehavior;
   /** Override package name to intercept macro imports from. */
   readonly packageName?: string;
   /** Runtime helper import specifier emitted in compiled modules. */
@@ -51,11 +72,15 @@ export interface TurboSchemaTransformOptions {
 export type ZodOptTransformOptions = TurboSchemaTransformOptions;
 
 const BUILTIN_FRONTEND_LOADERS: ReadonlyArray<{
+  readonly id: "zod" | "valibot";
   readonly packageNames: ReadonlyArray<string>;
+  readonly autoTriggers: ReadonlyArray<string>;
   readonly load: () => Promise<SchemaFrontend | null>;
 }> = [
   {
+    id: "zod",
     packageNames: ["zod-opt"],
+    autoTriggers: ["zod", ".parse(", ".safeParse("],
     async load() {
       try {
         const mod = await import("zod-opt/extractor");
@@ -66,7 +91,9 @@ const BUILTIN_FRONTEND_LOADERS: ReadonlyArray<{
     },
   },
   {
+    id: "valibot",
     packageNames: ["valibot-opt"],
+    autoTriggers: ["valibot"],
     async load() {
       try {
         const mod = await import("valibot-opt/extractor");
@@ -85,11 +112,16 @@ async function resolveActiveFrontends(
   if (options.frontends && options.frontends.length > 0) {
     return [...options.frontends];
   }
-  const matchedLoaders = BUILTIN_FRONTEND_LOADERS.filter((entry) =>
-    entry.packageNames.some(
-      (pkg) => sourceText.includes(pkg) || options.packageName === pkg,
-    ),
-  );
+  const auto = options.auto ?? true;
+  const matchedLoaders = BUILTIN_FRONTEND_LOADERS.filter((entry) => {
+    if (entry.packageNames.some((pkg) => sourceText.includes(pkg) || options.packageName === pkg)) {
+      return true;
+    }
+    if (auto && entry.autoTriggers.some((tok) => sourceText.includes(tok))) {
+      return true;
+    }
+    return false;
+  });
   if (matchedLoaders.length === 0) return [];
   const loaded = await Promise.all(matchedLoaders.map((entry) => entry.load()));
   return loaded.filter((f): f is SchemaFrontend => f !== null);
@@ -710,19 +742,418 @@ function pickLocalVarPrefix(sourceText: string): string {
   return prefix;
 }
 
+interface AutoCallSite {
+  readonly callNode: ts.CallExpression;
+  readonly schemaNode: ts.Expression;
+  readonly inputNode: ts.Expression;
+  readonly method: "parse" | "safeParse" | "is";
+  readonly style: "zod" | "valibot";
+}
+
+const VALIBOT_AUTO_METHODS: Record<string, "parse" | "safeParse" | "is"> = {
+  parse: "parse",
+  safeParse: "safeParse",
+  is: "is",
+};
+
+const ZOD_AUTO_METHODS: Record<string, "parse" | "safeParse"> = {
+  parse: "parse",
+  safeParse: "safeParse",
+};
+
+const NON_SCHEMA_GLOBALS = new Set<string>([
+  "JSON",
+  "Date",
+  "URL",
+  "Number",
+  "BigInt",
+  "Math",
+  "Object",
+  "Array",
+  "String",
+  "RegExp",
+  "Promise",
+  "Reflect",
+  "Intl",
+  "console",
+  "process",
+  "Buffer",
+  "globalThis",
+  "window",
+  "self",
+]);
+
+function isZodSpecifier(spec: string): boolean {
+  return spec === "zod" || spec.startsWith("zod/");
+}
+
+function isValibotSpecifier(spec: string): boolean {
+  return spec === "valibot" || spec.startsWith("valibot/");
+}
+
+const moduleZodCache = new Map<string, boolean>();
+
+function resolveRelativeSourcePath(fromFile: string, specifier: string): string | null {
+  const base = resolve(dirname(fromFile), specifier);
+  const candidates = [
+    base,
+    `${base}.ts`,
+    `${base}.tsx`,
+    `${base}.mts`,
+    `${base}.js`,
+    `${base}.mjs`,
+    join(base, "index.ts"),
+    join(base, "index.tsx"),
+    join(base, "index.js"),
+    join(base, "index.mjs"),
+  ];
+  if (base.endsWith(".js") || base.endsWith(".mjs")) {
+    const stem = base.replace(/\.(?:m?js)$/, "");
+    candidates.unshift(`${stem}.ts`, `${stem}.tsx`, `${stem}.mts`);
+  }
+  for (const c of candidates) {
+    if (existsSync(c)) return c;
+  }
+  return null;
+}
+
+function moduleMentionsZod(filePath: string, depth = 0): boolean {
+  const cached = moduleZodCache.get(filePath);
+  if (cached !== undefined) return cached;
+  if (depth > 3) return false;
+  let text: string;
+  try {
+    text = readFileSync(filePath, "utf8");
+  } catch {
+    moduleZodCache.set(filePath, false);
+    return false;
+  }
+  if (/from\s+["']zod(?:\/[^"']*)?["']/.test(text)) {
+    moduleZodCache.set(filePath, true);
+    return true;
+  }
+  // Follow relative re-exports/imports up to depth 3
+  const re = /from\s+["'](\.[^"']+)["']/g;
+  let match: RegExpExecArray | null = re.exec(text);
+  while (match !== null) {
+    const spec = match[1];
+    if (spec) {
+      const target = resolveRelativeSourcePath(filePath, spec);
+      if (target && moduleMentionsZod(target, depth + 1)) {
+        moduleZodCache.set(filePath, true);
+        return true;
+      }
+    }
+    match = re.exec(text);
+  }
+  moduleZodCache.set(filePath, false);
+  return false;
+}
+
+function findAutoImports(
+  sf: ts.SourceFile,
+  filePath: string,
+): {
+  valibotNamespaces: Set<string>;
+  valibotNamedFns: Map<string, "parse" | "safeParse" | "is">;
+  valibotImportDecls: Set<ts.ImportDeclaration>;
+  zodBindings: Set<string>;
+  zodImportDecls: Set<ts.ImportDeclaration>;
+  externalZodCandidates: Set<string>;
+  externalImportDecls: Set<ts.ImportDeclaration>;
+} {
+  const valibotNamespaces = new Set<string>();
+  const valibotNamedFns = new Map<string, "parse" | "safeParse" | "is">();
+  const valibotImportDecls = new Set<ts.ImportDeclaration>();
+  const zodBindings = new Set<string>();
+  const zodImportDecls = new Set<ts.ImportDeclaration>();
+  const externalZodCandidates = new Set<string>();
+  const externalImportDecls = new Set<ts.ImportDeclaration>();
+
+  for (const stmt of sf.statements) {
+    if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier)) continue;
+    const spec = stmt.moduleSpecifier.text;
+    const clause = stmt.importClause;
+    if (!clause || clause.isTypeOnly) continue;
+
+    if (isValibotSpecifier(spec)) {
+      valibotImportDecls.add(stmt);
+      if (clause.namedBindings && ts.isNamespaceImport(clause.namedBindings)) {
+        valibotNamespaces.add(clause.namedBindings.name.text);
+      } else if (clause.namedBindings && ts.isNamedImports(clause.namedBindings)) {
+        for (const el of clause.namedBindings.elements) {
+          if (el.isTypeOnly) continue;
+          const importedName = el.propertyName ? el.propertyName.text : el.name.text;
+          const fn = VALIBOT_AUTO_METHODS[importedName];
+          if (fn) valibotNamedFns.set(el.name.text, fn);
+        }
+      }
+    } else if (isZodSpecifier(spec)) {
+      zodImportDecls.add(stmt);
+      if (clause.name) zodBindings.add(clause.name.text);
+      if (clause.namedBindings) {
+        if (ts.isNamespaceImport(clause.namedBindings)) {
+          zodBindings.add(clause.namedBindings.name.text);
+        } else if (ts.isNamedImports(clause.namedBindings)) {
+          for (const el of clause.namedBindings.elements) {
+            if (!el.isTypeOnly) zodBindings.add(el.name.text);
+          }
+        }
+      }
+    } else if (spec.startsWith("./") || spec.startsWith("../")) {
+      const resolved = resolveRelativeSourcePath(filePath, spec);
+      if (resolved && moduleMentionsZod(resolved)) {
+        externalImportDecls.add(stmt);
+        if (clause.name) externalZodCandidates.add(clause.name.text);
+        if (clause.namedBindings && ts.isNamedImports(clause.namedBindings)) {
+          for (const el of clause.namedBindings.elements) {
+            if (!el.isTypeOnly) externalZodCandidates.add(el.name.text);
+          }
+        }
+      }
+    }
+  }
+
+  return {
+    valibotNamespaces,
+    valibotNamedFns,
+    valibotImportDecls,
+    zodBindings,
+    zodImportDecls,
+    externalZodCandidates,
+    externalImportDecls,
+  };
+}
+
+/**
+ * Returns true iff `expr` is a call chain rooted in a known schema root
+ * (e.g. `z.string().refine(...)`, `z.string().transform((v) => v)`, `Base.extend(...)`).
+ * Unlike `isPureSchemaExpr`, this allows arbitrary arguments such as arrow functions so
+ * identity branding transforms compile in auto mode and unsupported `.refine()` calls
+ * are properly surfaced when `onUnsupported: "error"`.
+ */
+function isSchemaBuilderChain(expr: ts.Expression, roots: ReadonlySet<string>): boolean {
+  if (roots.size === 0) return false;
+  if (
+    ts.isParenthesizedExpression(expr) ||
+    ts.isAsExpression(expr) ||
+    ts.isSatisfiesExpression(expr)
+  ) {
+    return isSchemaBuilderChain(expr.expression, roots);
+  }
+  if (!ts.isCallExpression(expr)) return false;
+  let callee: ts.Expression = expr.expression;
+  while (ts.isPropertyAccessExpression(callee)) {
+    callee = callee.expression;
+  }
+  if (ts.isIdentifier(callee)) return roots.has(callee.text);
+  return isSchemaBuilderChain(callee, roots);
+}
+
+function collectLocalZodSchemas(
+  sf: ts.SourceFile,
+  zodBindings: ReadonlySet<string>,
+  externalZodCandidates: ReadonlySet<string>,
+): Set<string> {
+  const known = new Set<string>([...zodBindings, ...externalZodCandidates]);
+  const localSchemas = new Set<string>();
+
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const stmt of sf.statements) {
+      if (!ts.isVariableStatement(stmt)) continue;
+      if ((stmt.declarationList.flags & ts.NodeFlags.Const) === 0) continue;
+      for (const decl of stmt.declarationList.declarations) {
+        if (!ts.isIdentifier(decl.name) || !decl.initializer) continue;
+        const name = decl.name.text;
+        if (localSchemas.has(name)) continue;
+        if (isSchemaBuilderChain(decl.initializer, known)) {
+          localSchemas.add(name);
+          known.add(name);
+          changed = true;
+        }
+      }
+    }
+  }
+
+  return localSchemas;
+}
+
+function isInsideAnySpan(
+  sf: ts.SourceFile,
+  node: ts.Node,
+  spans: ReadonlyArray<{ start: number; end: number }>,
+): boolean {
+  const start = node.getStart(sf);
+  const end = node.getEnd();
+  return spans.some((s) => start >= s.start && end <= s.end);
+}
+
+function findAutoCalls(
+  sf: ts.SourceFile,
+  macroCallSpans: ReadonlyArray<{ start: number; end: number }>,
+  autoImports: ReturnType<typeof findAutoImports>,
+  localZodSchemas: ReadonlySet<string>,
+  hasZodFrontend: boolean,
+  hasValibotFrontend: boolean,
+): AutoCallSite[] {
+  const calls: AutoCallSite[] = [];
+  const allZodRoots = new Set<string>([
+    ...autoImports.zodBindings,
+    ...localZodSchemas,
+    ...autoImports.externalZodCandidates,
+  ]);
+
+  function walk(node: ts.Node, shadowed: ReadonlySet<string>): void {
+    if (isInsideAnySpan(sf, node, macroCallSpans)) return;
+
+    if (ts.isCallExpression(node)) {
+      const expr = node.expression;
+
+      // 1. Valibot auto-calls: v.parse(schema, input) / parse(schema, input) (exact 2 non-spread args)
+      if (hasValibotFrontend && node.arguments.length === 2) {
+        const arg0 = node.arguments[0];
+        const arg1 = node.arguments[1];
+        if (arg0 && arg1 && !ts.isSpreadElement(arg0) && !ts.isSpreadElement(arg1)) {
+          let method: "parse" | "safeParse" | "is" | undefined;
+          if (ts.isIdentifier(expr) && !shadowed.has(expr.text)) {
+            method = autoImports.valibotNamedFns.get(expr.text);
+          } else if (
+            ts.isPropertyAccessExpression(expr) &&
+            ts.isIdentifier(expr.expression) &&
+            !shadowed.has(expr.expression.text) &&
+            autoImports.valibotNamespaces.has(expr.expression.text)
+          ) {
+            method = VALIBOT_AUTO_METHODS[expr.name.text];
+          }
+          if (method) {
+            calls.push({
+              callNode: node,
+              schemaNode: arg0,
+              inputNode: arg1,
+              method,
+              style: "valibot",
+            });
+            // Still walk into inputNode to catch nested v.parse(Outer, v.parse(Inner, x))
+            walk(arg1, shadowed);
+            return;
+          }
+        }
+      }
+
+      // 2. Zod auto-calls: Schema.parse(input) / Schema.safeParse(input) (exact 1 non-spread arg)
+      if (
+        hasZodFrontend &&
+        node.arguments.length === 1 &&
+        ts.isPropertyAccessExpression(expr)
+      ) {
+        const inputArg = node.arguments[0];
+        const method = ZOD_AUTO_METHODS[expr.name.text];
+        if (method && inputArg && !ts.isSpreadElement(inputArg)) {
+          const receiver = expr.expression;
+          let isCandidate = false;
+          if (ts.isIdentifier(receiver)) {
+            const name = receiver.text;
+            if (
+              !shadowed.has(name) &&
+              !NON_SCHEMA_GLOBALS.has(name) &&
+              (localZodSchemas.has(name) || autoImports.externalZodCandidates.has(name))
+            ) {
+              isCandidate = true;
+            }
+          } else if (allZodRoots.size > 0 && isSchemaBuilderChain(receiver, allZodRoots)) {
+            const refs = collectReferencedIdentifiers(receiver);
+            let anyShadowed = false;
+            for (const r of refs) {
+              if (shadowed.has(r)) {
+                anyShadowed = true;
+                break;
+              }
+            }
+            if (!anyShadowed) isCandidate = true;
+          }
+          if (isCandidate) {
+            calls.push({
+              callNode: node,
+              schemaNode: receiver,
+              inputNode: inputArg,
+              method,
+              style: "zod",
+            });
+            // Still walk into inputArg to catch nested Outer.parse(Inner.parse(x))
+            walk(inputArg, shadowed);
+            return;
+          }
+        }
+      }
+    }
+
+    let nextShadowed = shadowed;
+    if (
+      ts.isArrowFunction(node) ||
+      ts.isFunctionExpression(node) ||
+      ts.isFunctionDeclaration(node) ||
+      ts.isMethodDeclaration(node) ||
+      ts.isConstructorDeclaration(node) ||
+      ts.isGetAccessorDeclaration(node) ||
+      ts.isSetAccessorDeclaration(node)
+    ) {
+      const added = new Set<string>(shadowed);
+      if (
+        (ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node)) &&
+        node.name &&
+        node.parent !== sf
+      ) {
+        added.add(node.name.text);
+      }
+      for (const param of node.parameters) collectBindingNames(param.name, added);
+      nextShadowed = added;
+    } else if (ts.isBlock(node)) {
+      const added = new Set<string>(shadowed);
+      collectBlockDeclaredNames(node.statements, added);
+      nextShadowed = added;
+    } else if (ts.isCatchClause(node) && node.variableDeclaration) {
+      const added = new Set<string>(shadowed);
+      collectBindingNames(node.variableDeclaration.name, added);
+      nextShadowed = added;
+    } else if (
+      (ts.isForStatement(node) || ts.isForInStatement(node) || ts.isForOfStatement(node)) &&
+      node.initializer &&
+      ts.isVariableDeclarationList(node.initializer)
+    ) {
+      const added = new Set<string>(shadowed);
+      for (const decl of node.initializer.declarations) collectBindingNames(decl.name, added);
+      nextShadowed = added;
+    }
+
+    ts.forEachChild(node, (child) => walk(child, nextShadowed));
+  }
+
+  walk(sf, new Set<string>());
+  return calls;
+}
+
 export async function transformSource(
   sourceText: string,
   filePath: string,
   options: TurboSchemaTransformOptions = {},
 ): Promise<TransformFileResult | null> {
   const virtualPrefix = options.virtualPrefix ?? "virtual:turboschema/";
+  const autoEnabled = options.auto ?? true;
+  const onUnsupported: UnsupportedBehavior = options.onUnsupported ?? "fallback";
+
   const frontends = await resolveActiveFrontends(sourceText, options);
   if (frontends.length === 0) return null;
 
   const packageNames = new Set<string>();
   const schemaSpecifiers = new Set<string>();
   const frontendByPkg = new Map<string, SchemaFrontend>();
+  let zodFrontendRef: SchemaFrontend | undefined;
+  let valibotFrontendRef: SchemaFrontend | undefined;
   for (const fe of frontends) {
+    if (fe.schemaImportSpecifiers.includes("zod")) zodFrontendRef = fe;
+    if (fe.schemaImportSpecifiers.includes("valibot")) valibotFrontendRef = fe;
     for (const pkg of fe.packageNames) {
       packageNames.add(pkg);
       frontendByPkg.set(pkg, fe);
@@ -735,16 +1166,6 @@ export async function transformSource(
     packageNames.add(options.packageName);
   }
 
-  // Fast pre-check: skip files that don't mention any registered package name
-  let mentionsAny = false;
-  for (const pkg of packageNames) {
-    if (sourceText.includes(pkg)) {
-      mentionsAny = true;
-      break;
-    }
-  }
-  if (!mentionsAny) return null;
-
   const scriptKind = filePath.endsWith(".tsx")
     ? ts.ScriptKind.TSX
     : filePath.endsWith(".jsx")
@@ -755,69 +1176,189 @@ export async function transformSource(
 
   const sf = ts.createSourceFile(filePath, sourceText, ts.ScriptTarget.ESNext, true, scriptKind);
   const { named, namespaces, importDecls } = findMacroImports(sf, packageNames);
-  if (named.size === 0 && namespaces.size === 0) return null;
+  const macroCalls = named.size > 0 || namespaces.size > 0 ? findMacroCalls(sf, named, namespaces) : [];
+  const macroCallSpans = macroCalls.map((c) => ({
+    start: c.callNode.getStart(sf),
+    end: c.callNode.getEnd(),
+  }));
 
-  const calls = findMacroCalls(sf, named, namespaces);
-  if (calls.length === 0) return null;
+  const autoImports = autoEnabled ? findAutoImports(sf, filePath) : null;
+  const localZodSchemas = autoImports
+    ? collectLocalZodSchemas(sf, autoImports.zodBindings, autoImports.externalZodCandidates)
+    : new Set<string>();
+  const autoCalls = autoImports
+    ? findAutoCalls(
+        sf,
+        macroCallSpans,
+        autoImports,
+        localZodSchemas,
+        zodFrontendRef !== undefined,
+        valibotFrontendRef !== undefined,
+      )
+    : [];
+
+  if (macroCalls.length === 0 && autoCalls.length === 0) return null;
 
   const bindings = indexTopLevelBindings(sf);
   const virtualModuleMap = new Map<string, CompiledVirtualModule>();
+  const localVarByVirtualId = new Map<string, string>();
   const edits: TextEdit[] = [];
   const prependedImports: string[] = [];
   const excludedSpans: Array<{ start: number; end: number }> = [];
   const candidatePruneNames = new Set<string>();
   const localPrefix = pickLocalVarPrefix(sourceText);
+  let varCounter = 0;
 
-  const slices = calls.map((call) => {
-    const slice = buildEvaluationSlice(sf, sourceText, call.argNode, bindings);
-    for (const name of slice.usedTopLevelNames) candidatePruneNames.add(name);
-    return { call, sliceCode: slice.sliceCode };
-  });
-
-  const schemas = await Promise.all(
-    slices.map(({ sliceCode }) => evaluateSchemaSlice(sliceCode, filePath, options.alias)),
-  );
-
-  for (const [i, { call }] of slices.entries()) {
-    const schema = schemas[i];
-    const frontend =
-      frontendByPkg.get(call.packageName) ??
-      frontends.find((fe) => fe.match(schema)) ??
-      frontends[0];
-    if (!frontend) {
-      throw new TurboSchemaCompileError("$", `no schema frontend matched package '${call.packageName}'`);
-    }
-    const ir = frontend.extract(schema);
-    const runtimeSpecifier = options.runtimeSpecifier ?? frontend.defaultRuntimeSpecifier;
-    const compiled = compileIRToCode(ir, {
-      target: call.target,
-      runtimeSpecifier,
-    });
-
+  function registerCompiledModule(
+    keyPrefix: string,
+    code: string,
+  ): string {
     const hash = createHash("sha256")
-      .update(call.target)
+      .update(keyPrefix)
       .update("\0")
-      .update(compiled.code)
+      .update(code)
       .digest("hex")
       .slice(0, 14);
-    const virtualId = `${virtualPrefix}${call.target}-${hash}.js`;
-    const localVar = `${localPrefix}${i}`;
+    const virtualId = `${virtualPrefix}${keyPrefix}-${hash}.js`;
+    const existing = localVarByVirtualId.get(virtualId);
+    if (existing !== undefined) return existing;
 
-    if (!virtualModuleMap.has(virtualId)) {
-      virtualModuleMap.set(virtualId, { id: virtualId, code: compiled.code });
-    }
+    const localVar = `${localPrefix}${varCounter++}`;
+    virtualModuleMap.set(virtualId, { id: virtualId, code });
+    localVarByVirtualId.set(virtualId, localVar);
     prependedImports.push(`import ${localVar} from ${JSON.stringify(virtualId)};`);
-
-    const start = call.callNode.getStart(sf);
-    const end = call.callNode.getEnd();
-    excludedSpans.push({ start, end });
-    edits.push({ start, end, replacement: localVar });
+    return localVar;
   }
 
+  // 1. Explicit macro calls (always strict fail-fast)
+  if (macroCalls.length > 0) {
+    const slices = macroCalls.map((call) => {
+      const slice = buildEvaluationSlice(sf, sourceText, call.argNode, bindings);
+      for (const name of slice.usedTopLevelNames) candidatePruneNames.add(name);
+      return { call, sliceCode: slice.sliceCode };
+    });
+
+    const schemas = await Promise.all(
+      slices.map(({ sliceCode }) => evaluateSchemaSlice(sliceCode, filePath, options.alias)),
+    );
+
+    for (const [i, { call }] of slices.entries()) {
+      const schema = schemas[i];
+      const frontend =
+        frontendByPkg.get(call.packageName) ??
+        frontends.find((fe) => fe.match(schema)) ??
+        frontends[0];
+      if (!frontend) {
+        throw new TurboSchemaCompileError(
+          "$",
+          `no schema frontend matched package '${call.packageName}'`,
+        );
+      }
+      const ir = frontend.extract(schema);
+      const runtimeSpecifier = options.runtimeSpecifier ?? frontend.defaultRuntimeSpecifier;
+      const compiled = compileIRToCode(ir, {
+        target: call.target,
+        runtimeSpecifier,
+      });
+
+      const localVar = registerCompiledModule(call.target, compiled.code);
+      const start = call.callNode.getStart(sf);
+      const end = call.callNode.getEnd();
+      excludedSpans.push({ start, end });
+      edits.push({ start, end, replacement: localVar });
+    }
+  }
+
+  // 2. Zero-code-change auto calls (deduplicated by sliceCode; safe fallback by default)
+  if (autoCalls.length > 0) {
+    const sliceEntries = autoCalls.map((call) => {
+      const slice = buildEvaluationSlice(sf, sourceText, call.schemaNode, bindings);
+      return { call, slice };
+    });
+
+    // Deduplicate build-time evaluations for repeated references to the same schema
+    const uniqueSliceCodes = Array.from(new Set(sliceEntries.map((e) => e.slice.sliceCode)));
+    const evaluatedBySlice = new Map<string, { ok: true; value: unknown } | { ok: false; err: unknown }>();
+    await Promise.all(
+      uniqueSliceCodes.map(async (sliceCode) => {
+        try {
+          const value = await evaluateSchemaSlice(sliceCode, filePath, options.alias);
+          evaluatedBySlice.set(sliceCode, { ok: true, value });
+        } catch (err) {
+          evaluatedBySlice.set(sliceCode, { ok: false, err });
+        }
+      }),
+    );
+
+    for (const { call, slice } of sliceEntries) {
+      const evalRes = evaluatedBySlice.get(slice.sliceCode);
+      if (!evalRes) continue;
+      if (!evalRes.ok) {
+        if (onUnsupported === "error") throw evalRes.err;
+        if (onUnsupported === "warn") {
+          console.warn(`[turboschema] skipping dynamic schema in ${filePath}:`, evalRes.err);
+        }
+        continue;
+      }
+
+      const frontend = call.style === "zod" ? zodFrontendRef : valibotFrontendRef;
+      if (!frontend || !frontend.match(evalRes.value)) {
+        // Not an actual schema of this library (e.g. a non-schema helper with a .parse() method)
+        continue;
+      }
+
+      const resultStyle: ParserResultStyle = call.style;
+      let compiledCode: string;
+      try {
+        const ir = frontend.extract(evalRes.value);
+        const runtimeSpecifier = options.runtimeSpecifier ?? "@turboschema/runtime";
+        compiledCode = compileIRToCode(ir, {
+          target: "parser",
+          runtimeSpecifier,
+          resultStyle,
+        }).code;
+      } catch (err) {
+        if (onUnsupported === "error") throw err;
+        if (onUnsupported === "warn") {
+          const msg = err instanceof Error ? err.message : String(err);
+          console.warn(`[turboschema] falling back to ${call.style} in ${filePath}: ${msg}`);
+        }
+        continue;
+      }
+
+      for (const name of slice.usedTopLevelNames) candidatePruneNames.add(name);
+      const localVar = registerCompiledModule(`${call.style}-parser`, compiledCode);
+
+      if (call.style === "zod") {
+        // Replace only `Schema.parse` -> `__turboschema_0.parse`, keeping `(input)` untouched
+        const start = call.callNode.expression.getStart(sf);
+        const end = call.callNode.expression.getEnd();
+        excludedSpans.push({ start, end });
+        edits.push({ start, end, replacement: `${localVar}.${call.method}` });
+      } else {
+        // Replace `v.parse(Schema, ` -> `__turboschema_0.parse(`, keeping `input)` untouched
+        const start = call.callNode.getStart(sf);
+        const end = call.inputNode.getStart(sf);
+        excludedSpans.push({ start, end });
+        edits.push({ start, end, replacement: `${localVar}.${call.method}(` });
+      }
+    }
+  }
+
+  if (edits.length === 0) return null;
+
   // Iteratively prune non-exported local schema declarations, helpers & imports that were ONLY
-  // used by replaced compile() calls — plus unused non-exported sibling pure schema
+  // used by replaced compile()/auto calls — plus unused non-exported sibling pure schema
   // builder declarations in the same file — so bundlers tree-shake the schema library cleanly.
   const schemaBindings = collectSchemaImportBindings(sf, schemaSpecifiers);
+  const prunableImportDecls = new Set<ts.ImportDeclaration>(importDecls);
+  if (autoImports) {
+    for (const d of autoImports.valibotImportDecls) prunableImportDecls.add(d);
+    for (const d of autoImports.zodImportDecls) prunableImportDecls.add(d);
+    for (const d of autoImports.externalImportDecls) prunableImportDecls.add(d);
+  }
+  const pureSchemaRoots = new Set<string>([...schemaBindings, ...localZodSchemas]);
+
   const prunedStmts = new Set<ts.Statement>();
   let changed = true;
   while (changed) {
@@ -838,7 +1379,7 @@ export async function transformSource(
         const names = new Set<string>();
         collectBindingNames(decl.name, names);
         const isPureDecl =
-          decl.initializer !== undefined && isPureSchemaExpr(decl.initializer, schemaBindings);
+          decl.initializer !== undefined && isPureSchemaExpr(decl.initializer, pureSchemaRoots);
         if (
           names.size > 0 &&
           Array.from(names).every(
@@ -874,7 +1415,7 @@ export async function transformSource(
         if (importedNames.length === 0) continue;
 
         const isRelevantImport =
-          importDecls.has(stmt) ||
+          prunableImportDecls.has(stmt) ||
           importedNames.some((n) => candidatePruneNames.has(n) || schemaBindings.has(n));
         if (isRelevantImport && importedNames.every((n) => !remaining.has(n))) {
           prunedStmts.add(stmt);

@@ -1,0 +1,296 @@
+/**
+ * End-to-end tests for turboschema's zero-code-change auto-optimization mode:
+ * drop `turboschema()` into esbuild or Vite with ZERO changes to Zod or Valibot app code.
+ */
+
+import { describe, expect, test } from "bun:test";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import * as esbuild from "esbuild";
+import { build as viteBuild } from "vite";
+import { turboschemaEsbuild } from "@turboschema/esbuild";
+import { TurboSchemaCompileError } from "@turboschema/ir";
+import { transformSource } from "@turboschema/transform";
+import { turboschema } from "@turboschema/vite";
+
+const REPO_ROOT = resolve(import.meta.dir, "..");
+const RUNTIME_ENTRY = resolve(REPO_ROOT, "packages/runtime/src/index.ts");
+
+async function loadModule(code: string, dir: string, name: string): Promise<Record<string, unknown>> {
+  const file = join(dir, name);
+  await writeFile(file, code, "utf8");
+  const mod: unknown = await import(pathToFileURL(file).href);
+  if (typeof mod !== "object" || mod === null) throw new Error("expected module object");
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(mod)) out[k] = v;
+  return out;
+}
+
+describe("turboschema zero-code-change auto mode", () => {
+  test("Zod single-file: compiles .parse() and .safeParse() with native return shapes and strips zod 100%", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "ts-auto-zod-"));
+    try {
+      const entry = join(dir, "worker.ts");
+      await writeFile(
+        entry,
+        `
+import * as z from "zod";
+
+const Base = z.strictObject({
+  type: z.literal("cursor"),
+  x: z.int32().min(0),
+});
+const Cursor = Base.extend({ y: z.int32().min(0) });
+
+const Message = z.discriminatedUnion("type", [
+  z.strictObject({ type: z.literal("join"), user: z.string().min(1).max(32) }),
+  Cursor,
+]);
+
+export function parseRaw(raw: string) {
+  return Message.parse(JSON.parse(raw));
+}
+
+export function safeParseVal(val: unknown) {
+  return Message.safeParse(val);
+}
+
+export function inlineCheck(val: unknown) {
+  return z.strictObject({ ok: z.boolean() }).parse(val);
+}
+`,
+        "utf8",
+      );
+
+      // 1. esbuild
+      const esb = await esbuild.build({
+        entryPoints: [entry],
+        bundle: true,
+        format: "esm",
+        platform: "neutral",
+        mainFields: ["module", "main"],
+        write: false,
+        alias: { "@turboschema/runtime": RUNTIME_ENTRY },
+        plugins: [turboschemaEsbuild({ runtimeSpecifier: RUNTIME_ENTRY })],
+      });
+      const code = esb.outputFiles[0]?.text ?? "";
+      expect(code).not.toContain("ZodError");
+      expect(code).not.toContain("node_modules/zod");
+      expect(code).not.toMatch(/\bnew\s+Function\b|\beval\s*\(/);
+
+      const mod = await loadModule(code, dir, "bundle.mjs");
+      const parseRaw = mod.parseRaw;
+      const safeParseVal = mod.safeParseVal;
+      const inlineCheck = mod.inlineCheck;
+      if (
+        typeof parseRaw !== "function" ||
+        typeof safeParseVal !== "function" ||
+        typeof inlineCheck !== "function"
+      ) {
+        throw new Error("missing exports");
+      }
+
+      expect(parseRaw('{"type":"cursor","x":10,"y":20}')).toEqual({
+        type: "cursor",
+        x: 10,
+        y: 20,
+      });
+      expect(() => parseRaw('{"type":"cursor","x":-1,"y":20}')).toThrow(/expected number >= 0/);
+
+      const okRes = safeParseVal({ type: "join", user: "leo" });
+      expect(okRes).toEqual({ success: true, data: { type: "join", user: "leo" } });
+
+      const errRes: unknown = safeParseVal({ type: "join", user: "" });
+      expect(errRes).toMatchObject({
+        success: false,
+        error: {
+          name: "TurboSchemaError",
+          path: "$.user",
+          issues: [{ path: "$.user" }],
+        },
+      });
+
+      expect(inlineCheck({ ok: true })).toEqual({ ok: true });
+
+      // 2. Vite
+      const viteOut = await viteBuild({
+        root: dir,
+        logLevel: "silent",
+        resolve: { alias: { "@turboschema/runtime": RUNTIME_ENTRY } },
+        plugins: [turboschema({ runtimeSpecifier: RUNTIME_ENTRY })],
+        build: {
+          outDir: join(dir, "dist"),
+          minify: false,
+          lib: { entry, formats: ["es"], fileName: "worker" },
+        },
+      });
+      const first = Array.isArray(viteOut) ? viteOut[0] : viteOut;
+      if (!first || !("output" in first)) throw new Error("missing vite output");
+      const chunk = first.output.find((o) => o.type === "chunk");
+      if (!chunk || chunk.type !== "chunk") throw new Error("missing chunk");
+      expect(chunk.code).not.toContain("ZodError");
+      expect(chunk.code).not.toMatch(/\bnew\s+Function\b|\beval\s*\(/);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("Zod cross-file schema import: tree-shakes schemas.ts and zod to 0 bytes", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "ts-auto-xfile-"));
+    try {
+      await writeFile(
+        join(dir, "schemas.ts"),
+        `
+import * as z from "zod";
+export const UserSchema = z.strictObject({
+  id: z.string().min(1),
+  role: z.enum(["admin", "member"]),
+});
+`,
+        "utf8",
+      );
+      const entry = join(dir, "handler.ts");
+      await writeFile(
+        entry,
+        `
+import { UserSchema } from "./schemas";
+
+export function validateUser(raw: unknown) {
+  return UserSchema.safeParse(raw);
+}
+`,
+        "utf8",
+      );
+
+      const esb = await esbuild.build({
+        entryPoints: [entry],
+        bundle: true,
+        format: "esm",
+        platform: "neutral",
+        mainFields: ["module", "main"],
+        write: false,
+        alias: { "@turboschema/runtime": RUNTIME_ENTRY },
+        plugins: [turboschemaEsbuild({ runtimeSpecifier: RUNTIME_ENTRY })],
+      });
+      const code = esb.outputFiles[0]?.text ?? "";
+      expect(code).not.toContain("ZodError");
+      expect(code).not.toContain("node_modules/zod");
+
+      const mod = await loadModule(code, dir, "handler.mjs");
+      if (typeof mod.validateUser !== "function") throw new Error("missing export");
+      expect(mod.validateUser({ id: "u1", role: "admin" })).toEqual({
+        success: true,
+        data: { id: "u1", role: "admin" },
+      });
+      expect(mod.validateUser({ id: "u1", role: "guest" })).toMatchObject({
+        success: false,
+        error: { path: "$.role" },
+      });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("Valibot zero-code-change (namespace & named imports): compiles v.parse/safeParse/is and strips valibot 100%", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "ts-auto-vb-"));
+    try {
+      const entry = join(dir, "worker.ts");
+      await writeFile(
+        entry,
+        `
+import * as v from "valibot";
+
+const Payload = v.variant("kind", [
+  v.strictObject({ kind: v.literal("ping"), seq: v.pipe(v.number(), v.safeInteger(), v.minValue(0)) }),
+  v.strictObject({ kind: v.literal("msg"), text: v.pipe(v.string(), v.minLength(1)) }),
+]);
+
+export const parsePayload = (x: unknown) => v.parse(Payload, x);
+export const safeParsePayload = (x: unknown) => v.safeParse(Payload, x);
+export const isPayload = (x: unknown) => v.is(Payload, x);
+`,
+        "utf8",
+      );
+
+      const esb = await esbuild.build({
+        entryPoints: [entry],
+        bundle: true,
+        format: "esm",
+        platform: "neutral",
+        mainFields: ["module", "main"],
+        write: false,
+        alias: { "@turboschema/runtime": RUNTIME_ENTRY },
+        plugins: [turboschemaEsbuild({ runtimeSpecifier: RUNTIME_ENTRY })],
+      });
+      const code = esb.outputFiles[0]?.text ?? "";
+      expect(code).not.toContain("node_modules/valibot");
+      expect(code).not.toContain("ValiError");
+
+      const mod = await loadModule(code, dir, "vb.mjs");
+      if (
+        typeof mod.parsePayload !== "function" ||
+        typeof mod.safeParsePayload !== "function" ||
+        typeof mod.isPayload !== "function"
+      ) {
+        throw new Error("missing exports");
+      }
+
+      const ping = { kind: "ping", seq: 3 };
+      expect(mod.parsePayload(ping)).toBe(ping);
+      expect(mod.safeParsePayload(ping)).toEqual({ success: true, output: ping });
+      expect(mod.safeParsePayload({ kind: "ping", seq: -1 })).toMatchObject({
+        success: false,
+        issues: [{ path: "$.seq" }],
+      });
+      expect(mod.isPayload(ping)).toBe(true);
+      expect(mod.isPayload({ kind: "nope" })).toBe(false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("graceful fallback for .refine() / non-schemas, strict error with onUnsupported: 'error', and shadowing safety", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "ts-auto-fb-"));
+    try {
+      const entry = join(dir, "mixed.ts");
+      const source = `
+import * as z from "zod";
+
+const Fast = z.strictObject({ n: z.int32() });
+const Custom = z.string().refine((s) => s.startsWith("ok_"));
+
+export const runFast = (x: unknown) => Fast.parse(x);
+export const runCustom = (x: unknown) => Custom.parse(x);
+export const runShadowed = (Fast: { parse(v: string): string }, s: string) => Fast.parse(s);
+`;
+      await writeFile(entry, source, "utf8");
+
+      // Default: compiles Fast, falls back to Zod for Custom, never touches shadowed parameter
+      const res = await transformSource(source, entry, { runtimeSpecifier: RUNTIME_ENTRY });
+      expect(res).not.toBeNull();
+      expect(res?.virtualModules.length).toBe(1);
+      expect(res?.code).toContain("__turboschema_0.parse(x)");
+      expect(res?.code).toContain("Custom.parse(x)");
+      expect(res?.code).toContain("Fast.parse(s)");
+
+      // Strict mode: fails build loudly on unsupported .refine()
+      await expect(
+        transformSource(source, entry, {
+          runtimeSpecifier: RUNTIME_ENTRY,
+          onUnsupported: "error",
+        }),
+      ).rejects.toThrow(TurboSchemaCompileError);
+
+      // auto: false disables zero-code-change rewriting
+      const disabled = await transformSource(source, entry, {
+        runtimeSpecifier: RUNTIME_ENTRY,
+        auto: false,
+      });
+      expect(disabled).toBeNull();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
