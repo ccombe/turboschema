@@ -7,6 +7,7 @@
  *    compileJson parity, compileStringify parity, and emitted-code safety invariants
  */
 
+import { isDate, isMap, isRegExp, isSet } from "node:util/types";
 import { z } from "zod";
 import fc from "fast-check";
 import { buildCompiledJsonParser, buildCompiledParser, buildCompiledStringifier } from "./helpers.ts";
@@ -124,6 +125,20 @@ export function createAdversarialInputs(): unknown[] {
     a: "inherited",
   });
   const inheritedWithOwn = Object.assign(inheritedBase, { ownKey: 1 });
+  const nonEnumOwn: Record<string, unknown> = { b: 1 };
+  Object.defineProperty(nonEnumOwn, "a", {
+    value: "hi",
+    enumerable: false,
+    configurable: true,
+    writable: true,
+  });
+  const nonEnumWithExtra: Record<string, unknown> = { b: 1, extra: "boom" };
+  Object.defineProperty(nonEnumWithExtra, "a", {
+    value: "hi",
+    enumerable: false,
+    configurable: true,
+    writable: true,
+  });
   const throwingObj = {
     valueOf() {
       throw new Error("valueOf boom");
@@ -183,7 +198,9 @@ export function createAdversarialInputs(): unknown[] {
     nullProtoProps,
     inheritedObj,
     inheritedWithOwn,
-    { toString: "own-toString", constructor: "own-ctor" },
+    nonEnumOwn,
+    nonEnumWithExtra,
+    { toString: "own-toString", constructor: "own-ctor", prototype: "own-proto" },
     new Date(0),
     new Date("2026-01-01T00:00:00Z"),
     new Date(Number.NaN),
@@ -208,7 +225,7 @@ export const adversarialArb: fc.Arbitrary<unknown> = fc.oneof(
 
 // Deep structural equality & snapshot/immutability helpers
 
-function cloneInput(v: unknown, seen = new Map<object, unknown>()): unknown {
+export function cloneInput(v: unknown, seen = new Map<object, unknown>()): unknown {
   if (typeof v !== "object" || v === null) return v;
   if (seen.has(v)) return seen.get(v);
   if (v instanceof Date) return new Date(v.getTime());
@@ -237,10 +254,10 @@ function cloneInput(v: unknown, seen = new Map<object, unknown>()): unknown {
   }
   const proto: unknown = Object.getPrototypeOf(v);
   if (typeof proto === "object" && proto !== null && proto !== Object.prototype) {
-    // Preserve prototype chain (e.g. inherited properties)
+    // Preserve prototype chain (e.g. inherited properties) and own descriptors (including non-enumerable)
     const out: Record<string, unknown> = Object.create(proto);
     seen.set(v, out);
-    for (const key of Object.keys(v)) {
+    for (const key of Object.getOwnPropertyNames(v)) {
       const desc = Object.getOwnPropertyDescriptor(v, key);
       if (desc) {
         if ("value" in desc) {
@@ -257,7 +274,7 @@ function cloneInput(v: unknown, seen = new Map<object, unknown>()): unknown {
   }
   const out: Record<string, unknown> = proto === null ? Object.create(null) : {};
   seen.set(v, out);
-  for (const key of Object.keys(v)) {
+  for (const key of Object.getOwnPropertyNames(v)) {
     const desc = Object.getOwnPropertyDescriptor(v, key);
     if (!desc) continue;
     if ("value" in desc) {
@@ -274,12 +291,12 @@ function cloneInput(v: unknown, seen = new Map<object, unknown>()): unknown {
   return out;
 }
 
-interface FreezeSnapshot {
+export interface FreezeSnapshot {
   readonly frozen: boolean;
   readonly keys?: ReadonlyArray<string>;
 }
 
-function captureFreezeSnapshot(v: unknown, map = new Map<object, FreezeSnapshot>()): Map<object, FreezeSnapshot> {
+export function captureFreezeSnapshot(v: unknown, map = new Map<object, FreezeSnapshot>()): Map<object, FreezeSnapshot> {
   if (typeof v !== "object" || v === null) return map;
   if (map.has(v)) return map;
   const isPlainOrArray =
@@ -310,7 +327,7 @@ function captureFreezeSnapshot(v: unknown, map = new Map<object, FreezeSnapshot>
   return map;
 }
 
-function assertSnapshotUnchanged(snap: Map<object, FreezeSnapshot>, context: string): string | null {
+export function assertSnapshotUnchanged(snap: Map<object, FreezeSnapshot>, context: string): string | null {
   for (const [obj, info] of snap) {
     if (Object.isFrozen(obj) !== info.frozen) {
       return `input object freeze state mutated (${String(info.frozen)} -> ${String(Object.isFrozen(obj))}) in ${context}`;
@@ -370,8 +387,8 @@ export function compareOutputs(
     return `${path}: Object.isFrozen mismatch (actual ${String(Object.isFrozen(actual))}, expected ${String(Object.isFrozen(expected))})`;
   }
 
-  if (expected instanceof Date || actual instanceof Date) {
-    if (!(actual instanceof Date) || !(expected instanceof Date)) {
+  if (isDate(expected) || isDate(actual)) {
+    if (!isDate(actual) || !isDate(expected)) {
       return `${path}: Date mismatch`;
     }
     const at = actual.getTime();
@@ -381,8 +398,8 @@ export function compareOutputs(
     return null;
   }
 
-  if (expected instanceof Set || actual instanceof Set) {
-    if (!(actual instanceof Set) || !(expected instanceof Set)) {
+  if (isSet(expected) || isSet(actual)) {
+    if (!isSet(actual) || !isSet(expected)) {
       return `${path}: Set mismatch`;
     }
     if (actual.size !== expected.size) {
@@ -397,8 +414,8 @@ export function compareOutputs(
     return null;
   }
 
-  if (expected instanceof Map || actual instanceof Map) {
-    if (!(actual instanceof Map) || !(expected instanceof Map)) {
+  if (isMap(expected) || isMap(actual)) {
+    if (!isMap(actual) || !isMap(expected)) {
       return `${path}: Map mismatch`;
     }
     if (actual.size !== expected.size) {
@@ -435,8 +452,8 @@ export function compareOutputs(
     return null;
   }
 
-  if (expected instanceof RegExp || actual instanceof RegExp) {
-    if (!(actual instanceof RegExp) || !(expected instanceof RegExp)) {
+  if (isRegExp(expected) || isRegExp(actual)) {
+    if (!isRegExp(actual) || !isRegExp(expected)) {
       return `${path}: RegExp mismatch`;
     }
     if (actual.source !== expected.source || actual.flags !== expected.flags) {
@@ -710,6 +727,11 @@ function makeStringSchemaArb(): fc.Arbitrary<SchemaCase> {
         "https:/path",
         "ftp://example.com",
       ),
+    },
+    {
+      description: "z.string().min(1) emoji/surrogate",
+      schema: z.string().min(1),
+      sampleArb: fc.constantFrom("", "a", "🚀", "\ud800", "\udfff", " "),
     },
     {
       description: "z.string().min(2).max(4) emoji",
@@ -1035,8 +1057,9 @@ function makeObjectSampleArb(
       addExtra: fc.boolean(),
       extraVal: extraArb ?? fc.constantFrom("extra-str", 123, true, undefined),
       nullProto: fc.boolean(),
+      makeFirstNonEnum: fc.boolean(),
     })
-    .map(({ presentMask, vals, addExtra, extraVal, nullProto }) => {
+    .map(({ presentMask, vals, addExtra, extraVal, nullProto, makeFirstNonEnum }) => {
       const obj: Record<string, unknown> = nullProto ? Object.create(null) : {};
       for (let i = 0; i < entries.length; i++) {
         const entry = entries[i];
@@ -1045,7 +1068,7 @@ function makeObjectSampleArb(
         if (presentMask[i] !== false) {
           Object.defineProperty(obj, k, {
             value: vals[i],
-            enumerable: true,
+            enumerable: !(makeFirstNonEnum && i === 0),
             configurable: true,
             writable: true,
           });
@@ -1065,16 +1088,33 @@ export function makeRandomSchemaArb(maxDepth = 2): fc.Arbitrary<SchemaCase> {
 
   const childArb = makeRandomSchemaArb(maxDepth - 1);
 
-  // 1. Objects (strip / strict / loose / catchall) with weird property names
+  // 1. Objects (strip / strict / loose / catchall) with weird property names and varying arities (0..10 keys)
   const objectArb: fc.Arbitrary<SchemaCase> = fc
     .record({
       mode: fc.constantFrom<"strip" | "strict" | "loose" | "catchall">("strip", "strict", "loose", "catchall"),
-      keys: fc.uniqueArray(fc.constantFrom(...WEIRD_KEYS), { minLength: 0, maxLength: 4 }),
+      keyCountTier: fc.constantFrom<"small" | "boundary6" | "large7" | "large10">(
+        "small",
+        "small",
+        "boundary6",
+        "large7",
+        "large10",
+      ),
+      smallKeys: fc.uniqueArray(fc.constantFrom(...WEIRD_KEYS), { minLength: 0, maxLength: 4 }),
+      largeKeys: fc.uniqueArray(fc.constantFrom(...WEIRD_KEYS), { minLength: 6, maxLength: 10 }),
       catchallChild: childArb,
     })
-    .chain(({ mode, keys, catchallChild }) =>
-      fc
-        .tuple(...keys.map(() => childArb))
+    .chain(({ mode, keyCountTier, smallKeys, largeKeys, catchallChild }) => {
+      const keys =
+        keyCountTier === "small"
+          ? smallKeys
+          : keyCountTier === "boundary6"
+            ? largeKeys.slice(0, 6)
+            : keyCountTier === "large7"
+              ? largeKeys.slice(0, 7)
+              : largeKeys.slice(0, 10);
+      const propChildArb = keys.length > 4 ? makeLeafSchemaArb() : childArb;
+      return fc
+        .tuple(...keys.map(() => propChildArb))
         .map((propCases): SchemaCase => {
           const shape: Record<string, z.ZodType> = {};
           const entries: Array<readonly [string, SchemaCase]> = [];
@@ -1119,8 +1159,8 @@ export function makeRandomSchemaArb(maxDepth = 2): fc.Arbitrary<SchemaCase> {
               fc.constant(null),
             ),
           };
-        }),
-    );
+        });
+    });
 
   // 2. Arrays with length checks
   const arrayArb: fc.Arbitrary<SchemaCase> = fc
@@ -1583,7 +1623,7 @@ export interface FuzzFailure {
   readonly inputPreview?: string;
 }
 
-function previewInput(v: unknown): string {
+export function previewInput(v: unknown): string {
   try {
     if (typeof v === "bigint") return `${v}n`;
     if (typeof v === "symbol") return v.toString();
@@ -1598,7 +1638,7 @@ function previewInput(v: unknown): string {
   }
 }
 
-function tryJsonStringify(v: unknown): { ok: true; json: string | undefined } | { ok: false } {
+export function tryJsonStringify(v: unknown): { ok: true; json: string | undefined } | { ok: false } {
   try {
     return { ok: true, json: JSON.stringify(v) };
   } catch {
@@ -1606,7 +1646,7 @@ function tryJsonStringify(v: unknown): { ok: true; json: string | undefined } | 
   }
 }
 
-function mutateDeep(v: unknown, seen = new Set<object>()): void {
+export function mutateDeep(v: unknown, seen = new Set<object>()): void {
   if (typeof v !== "object" || v === null || Object.isFrozen(v) || seen.has(v)) return;
   seen.add(v);
   if (Array.isArray(v)) {

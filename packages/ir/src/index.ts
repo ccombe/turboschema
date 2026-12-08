@@ -27,6 +27,8 @@ export type StringCheckIR =
       readonly protocol: RegexSpec | undefined;
       readonly hostname: RegexSpec | undefined;
       readonly normalize: boolean;
+      /** When true, validates URL without trimming/mutating the string (Valibot v.url() semantics). */
+      readonly preserveRaw?: boolean;
     }
   | { readonly kind: "jwt"; readonly alg: string | undefined }
   | { readonly kind: "ipv6" }
@@ -46,7 +48,7 @@ export type NumberCheckIR =
   | { readonly kind: "format"; readonly format: NumberFormatIR }
   | { readonly kind: "gt"; readonly value: number; readonly inclusive: boolean }
   | { readonly kind: "lt"; readonly value: number; readonly inclusive: boolean }
-  | { readonly kind: "multiple_of"; readonly value: number };
+  | { readonly kind: "multiple_of"; readonly value: number; /** When true, uses exact JS `%` modulo (Valibot v.multipleOf()). */ readonly exact?: boolean };
 
 export type BigIntFormatIR = "int64" | "uint64";
 
@@ -137,46 +139,89 @@ export type IRNode =
       readonly properties: ReadonlyArray<ObjectPropertyIR>;
       /** When true, arrays pass the initial object type guard (Valibot v.object() semantics). */
       readonly acceptsArray?: boolean;
-      /** When true, loose/rest extra keys must be own properties and skip __proto__/constructor/prototype (Valibot semantics). */
-      readonly skipProtoKeys?: boolean;
+      /** When true, loose/catchall extra keys only include own keys excluding __proto__/constructor/prototype (Valibot). */
+      readonly ownExtraKeys?: boolean;
     }
   | { readonly kind: "array"; readonly element: NodeId; readonly checks: ReadonlyArray<LengthCheckIR> }
-  | { readonly kind: "tuple"; readonly items: ReadonlyArray<NodeId>; readonly rest: NodeId | null }
+  | {
+      readonly kind: "tuple";
+      readonly items: ReadonlyArray<NodeId>;
+      readonly rest: NodeId | null;
+      /** When true, strips extra items and never truncates missing trailing slots (Valibot v.tuple()). */
+      readonly stripExtra?: boolean;
+    }
   | {
       readonly kind: "record";
       readonly key: NodeId;
       readonly value: NodeId;
       readonly partial: boolean;
       readonly requiredKeys: ReadonlyArray<string | number> | null;
-      /** When true, skips __proto__, constructor, prototype keys (Valibot v.record() semantics). */
+      /** When true, skips raw __proto__, constructor, prototype keys and validates values before writing (Valibot v.record()). */
       readonly skipProtoKeys?: boolean;
     }
-  | { readonly kind: "set"; readonly value: NodeId; readonly checks: ReadonlyArray<SizeCheckIR> }
-  | { readonly kind: "map"; readonly key: NodeId; readonly value: NodeId; readonly checks: ReadonlyArray<SizeCheckIR> }
+  | {
+      readonly kind: "set";
+      readonly value: NodeId;
+      readonly checks: ReadonlyArray<SizeCheckIR>;
+      /** When true, size checks run only on the deduplicated output Set (Valibot v.pipe(v.set(...), ...)). */
+      readonly checkSizeAfterTransform?: boolean;
+    }
+  | {
+      readonly kind: "map";
+      readonly key: NodeId;
+      readonly value: NodeId;
+      readonly checks: ReadonlyArray<SizeCheckIR>;
+      /** When true, size checks run only on the output Map (Valibot v.pipe(v.map(...), ...)). */
+      readonly checkSizeAfterTransform?: boolean;
+    }
   | {
       readonly kind: "optional";
       readonly inner: NodeId;
       /** When true, only missing object keys are allowed; explicit undefined is rejected (Valibot v.exactOptional()). */
       readonly exact?: boolean;
+      /** When true, does not bubble up inner defaults/fallbacks in object optionality (Valibot). */
+      readonly shallow?: boolean;
     }
-  | { readonly kind: "nullable"; readonly inner: NodeId }
+  | {
+      readonly kind: "nullable";
+      readonly inner: NodeId;
+      /** When true, does not bubble up inner optionality in object properties (Valibot). */
+      readonly shallow?: boolean;
+    }
   | { readonly kind: "nonoptional"; readonly inner: NodeId }
   | { readonly kind: "readonly"; readonly inner: NodeId }
   | { readonly kind: "default"; readonly inner: NodeId; readonly value: ConstExprIR }
-  | { readonly kind: "prefault"; readonly inner: NodeId; readonly value: ConstExprIR }
-  | { readonly kind: "catch"; readonly inner: NodeId; readonly value: ConstExprIR }
+  | {
+      readonly kind: "prefault";
+      readonly inner: NodeId;
+      readonly value: ConstExprIR;
+      /** When true, missing object keys are rejected; default only applies to explicit undefined (Valibot v.undefinedable()). */
+      readonly requiredKey?: boolean;
+    }
+  | {
+      readonly kind: "catch";
+      readonly inner: NodeId;
+      readonly value: ConstExprIR;
+      /** When true, missing object keys directly receive fallback without invoking inner (Valibot v.fallback() with defined value). */
+      readonly fallbackOnMissing?: boolean;
+      /** When true, inherits object optionality verbatim from inner without promoting to optional (Valibot v.fallback(schema, undefined)). */
+      readonly inheritOptionality?: boolean;
+    }
   | {
       readonly kind: "union";
       readonly options: ReadonlyArray<NodeId>;
       readonly discriminator: DiscriminatorTableIR | null;
+      /** When true, does not bubble up option optionality in object properties (Valibot). */
+      readonly shallow?: boolean;
     }
   | {
       readonly kind: "intersection";
       readonly left: NodeId;
       readonly right: NodeId;
-      /** When false, each branch validates keys independently without Zod v4 key reconciliation (Valibot v.intersect() semantics). */
-      readonly reconcileKeys?: boolean;
+      /** When true, preserves branch strictness and merges NaN with NaN (Valibot v.intersect()). */
+      readonly preserveStrict?: boolean;
     }
+
   | { readonly kind: "pipe"; readonly in: NodeId; readonly out: NodeId };
 
 export type OptInKind = "optional" | "defaulted" | undefined;
@@ -431,19 +476,38 @@ export function computeOptionality(nodes: ReadonlyArray<IRNode>): {
 
       switch (n.kind) {
         case "optional":
-          nextIn = optin[n.inner] === "defaulted" ? "defaulted" : "optional";
+          nextIn = n.shallow ? "optional" : optin[n.inner] === "defaulted" ? "defaulted" : "optional";
           nextOut = "optional";
           break;
         case "default":
-        case "prefault":
           nextIn = "defaulted";
           nextOut = undefined;
           break;
+        case "prefault":
+          nextIn = n.requiredKey ? undefined : "defaulted";
+          nextOut = undefined;
+          break;
         case "catch":
-          nextIn = optin[n.inner] === "defaulted" ? "defaulted" : "optional";
-          nextOut = optout[n.inner];
+          if (n.inheritOptionality) {
+            nextIn = optin[n.inner];
+            nextOut = optout[n.inner];
+          } else if (n.fallbackOnMissing) {
+            nextIn = "defaulted";
+            nextOut = undefined;
+          } else {
+            nextIn = optin[n.inner] === "defaulted" ? "defaulted" : "optional";
+            nextOut = optout[n.inner];
+          }
           break;
         case "nullable":
+          if (n.shallow) {
+            nextIn = undefined;
+            nextOut = undefined;
+          } else {
+            nextIn = optin[n.inner];
+            nextOut = optout[n.inner];
+          }
+          break;
         case "readonly":
           nextIn = optin[n.inner];
           nextOut = optout[n.inner];
@@ -453,6 +517,11 @@ export function computeOptionality(nodes: ReadonlyArray<IRNode>): {
           nextOut = optout[n.out];
           break;
         case "union": {
+          if (n.shallow) {
+            nextIn = undefined;
+            nextOut = undefined;
+            break;
+          }
           let uIn: OptInKind = undefined;
           let uOut: OptOutKind = undefined;
           for (const opt of n.options) {
@@ -510,9 +579,13 @@ export function computeMutates(
         }
         break;
       case "tuple": {
-        const lastItem = n.items[n.items.length - 1];
-        if (lastItem !== undefined && optin[lastItem] !== undefined) {
+        if (n.stripExtra) {
           mutates[i] = true;
+        } else {
+          const lastItem = n.items[n.items.length - 1];
+          if (lastItem !== undefined && optin[lastItem] !== undefined) {
+            mutates[i] = true;
+          }
         }
         break;
       }

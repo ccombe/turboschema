@@ -13,9 +13,14 @@ import { pathToFileURL } from "node:url";
 import * as esbuild from "esbuild";
 import fc from "fast-check";
 import ts from "typescript";
+import * as v from "valibot";
 import { z } from "zod";
+import { TurboSchemaCompileError } from "@turboschema/ir";
 import { transformSource } from "@turboschema/transform";
+import { compileValibotToCode } from "@turboschema/valibot/extractor";
+import { runAutoModeFuzzCampaign } from "./fuzz-auto.ts";
 import { runFuzzCampaign, verifySchemaCase } from "./fuzz-lib.ts";
+import { runValibotFuzzCampaign, verifyValibotSchemaCase } from "./fuzz-valibot.ts";
 import { buildCompiledParser, buildCompiledStringifier } from "./helpers.ts";
 
 z.config({ jitless: true });
@@ -138,6 +143,26 @@ describe("zod-opt randomized differential fuzzer", () => {
       schemaCount: 30,
       inputsPerSchema: 30,
       seed: 20260402,
+      maxDepth: 3,
+    });
+    expect(failures).toEqual([]);
+  }, 60_000);
+
+  test("random Valibot v1 schemas (depth 2) match live Valibot v1 across parser, json, and stringify", async () => {
+    const failures = await runValibotFuzzCampaign({
+      schemaCount: 60,
+      inputsPerSchema: 40,
+      seed: 20260403,
+      maxDepth: 2,
+    });
+    expect(failures).toEqual([]);
+  }, 60_000);
+
+  test("deep nested random Valibot v1 schemas (depth 3) match live Valibot v1", async () => {
+    const failures = await runValibotFuzzCampaign({
+      schemaCount: 30,
+      inputsPerSchema: 30,
+      seed: 20260404,
       maxDepth: 3,
     });
     expect(failures).toEqual([]);
@@ -350,6 +375,196 @@ describe("zod-opt regression tests for fuzz-discovered bugs", () => {
     const S3 = emptyObj.catch(() => ({ fallback: [1, 2] }));
     const { stringify: s3 } = await buildCompiledStringifier(S3);
     expect(JSON.parse(s3({ fallback: [1, 2] }))).toEqual({ fallback: [1, 2] });
+  });
+
+  test("strictObject (0, 1, 3, 6, 7, 10 keys) & looseObject handle non-enumerable own props, extra keys, min(1) emoji, and folded stringify", async () => {
+    const makeStrict = (n: number) => {
+      const shape: Record<string, z.ZodType> = {};
+      for (let i = 0; i < n; i++) shape[`k${i}`] = z.string().min(1);
+      return z.strictObject(shape);
+    };
+
+    for (const count of [0, 1, 3, 6, 7, 10]) {
+      const schema = makeStrict(count);
+      const valid: Record<string, unknown> = {};
+      const withNonEnum: Record<string, unknown> = {};
+      const withNonEnumAndExtra: Record<string, unknown> = {};
+      for (let i = 0; i < count; i++) {
+        valid[`k${i}`] = i === 0 ? "🚀" : `v${i}`;
+        if (i === 0) {
+          Object.defineProperty(withNonEnum, `k${i}`, { value: "🚀", enumerable: false, configurable: true, writable: true });
+          Object.defineProperty(withNonEnumAndExtra, `k${i}`, { value: "🚀", enumerable: false, configurable: true, writable: true });
+        } else {
+          withNonEnum[`k${i}`] = `v${i}`;
+          withNonEnumAndExtra[`k${i}`] = `v${i}`;
+        }
+      }
+      withNonEnumAndExtra["extra"] = "bypass-attempt";
+      const withExtra = { ...valid, extra: "boom" };
+      const withEmptyEmoji = count > 0 ? { ...valid, k0: "" } : { extra: 1 };
+
+      const failure = await verifySchemaCase(
+        { description: `strictObject(${count} keys)`, schema, sampleArb: fc.constant(null) },
+        [valid, withNonEnum, withNonEnumAndExtra, withExtra, withEmptyEmoji, {}],
+      );
+      expect(failure).toBeNull();
+    }
+
+    // Loose object with non-enumerable own declared key materializes enumerable key matching Zod v4
+    const Loose = z.looseObject({ a: z.string(), b: z.number() });
+    const looseNonEnum: Record<string, unknown> = { b: 2, extra: true };
+    Object.defineProperty(looseNonEnum, "a", { value: "hi", enumerable: false, configurable: true, writable: true });
+    expect(
+      await verifySchemaCase(
+        { description: "looseObject non-enum", schema: Loose, sampleArb: fc.constant(null) },
+        [looseNonEnum, { a: "hi", b: 2 }],
+      ),
+    ).toBeNull();
+
+    // Folded leading-required + optional-trailing + proto-key stringify parity
+    const Folded = z.object({
+      req1: z.string().min(1),
+      req2: z.number(),
+      opt1: z.string().optional(),
+      toString: z.string().optional(),
+      req3: z.boolean(),
+      opt2: z.number().optional(),
+    });
+    expect(
+      await verifySchemaCase(
+        { description: "folded leading-required stringify", schema: Folded, sampleArb: fc.constant(null) },
+        [
+          { req1: "🚀", req2: 42, req3: true },
+          { req1: "a", req2: -0, opt1: "x", req3: false, opt2: 1 },
+          { req1: "a", req2: 1, toString: "own", req3: true },
+        ],
+      ),
+    ).toBeNull();
+  });
+
+  test("Valibot v1 regressions: nested pipe, url raw, exact multipleOf, readonly, shallow optionality, fallback, record, tuple, set, intersect", async () => {
+    const protoOwn = Object.defineProperty({}, "__proto__", {
+      value: "bad",
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+    const declaredProtoEntries: Record<string, v.BaseSchema<unknown, unknown, v.BaseIssue<unknown>>> = {};
+    Object.defineProperty(declaredProtoEntries, "__proto__", {
+      value: v.number(),
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+    const inherited: Record<string, unknown> = Object.create({ a: "inh", extra: 1 });
+    const strict7 = v.strictObject({
+      k0: v.string(),
+      k1: v.string(),
+      k2: v.string(),
+      k3: v.string(),
+      k4: v.string(),
+      k5: v.string(),
+      k6: v.string(),
+    });
+    const nonEnum7: Record<string, unknown> = { k1: "1", k2: "2", k3: "3", k4: "4", k5: "5", k6: "6", extra: "bad" };
+    Object.defineProperty(nonEnum7, "k0", { value: "0", enumerable: false, configurable: true, writable: true });
+
+    const cases: Array<[string, v.BaseSchema<unknown, unknown, v.BaseIssue<unknown>>, unknown[]]> = [
+      [
+        "nested v.pipe(v.pipe(date, gt, lt), readonly)",
+        v.pipe(
+          v.pipe(v.date(), v.gtValue(new Date("2020-01-01T00:00:00Z")), v.ltValue(new Date("2030-01-01T00:00:00Z"))),
+          v.readonly(),
+        ),
+        [new Date("2019-01-01T00:00:00Z"), new Date("2025-01-01T00:00:00Z"), new Date("2031-01-01T00:00:00Z")],
+      ],
+      [
+        "v.url() preserves raw whitespace/tabs",
+        v.pipe(v.string(), v.url()),
+        ["https://example.com", "  https://example.com  ", "https://example.com/\ta", "not-a-url"],
+      ],
+      [
+        "v.multipleOf() exact modulo & Infinity",
+        v.pipe(v.number(), v.multipleOf(0.1)),
+        [0, -0, 0.1, 0.2, 0.3, Infinity, -Infinity],
+      ],
+      [
+        "v.optional & v.undefinedable default run pipe & undefinedable requires key",
+        v.object({
+          a: v.optional(v.pipe(v.string(), v.trim()), "  hi  "),
+          b: v.undefinedable(v.pipe(v.string(), v.trim()), "  def  "),
+        }),
+        [{}, { b: undefined }, { a: undefined, b: "  ok  " }],
+      ],
+      [
+        "shallow Valibot optionality wrappers",
+        v.object({
+          a: v.optional(v.optional(v.string(), "hi")),
+          b: v.nullable(v.optional(v.string(), "hi")),
+          c: v.undefinedable(v.optional(v.string(), "hi")),
+          d: v.fallback(v.optional(v.string()), "fb"),
+        }),
+        [{}, { b: null, c: undefined }, { b: undefined, c: undefined }, { a: undefined, b: "x", c: "y", d: undefined }],
+      ],
+      [
+        "v.fallback(optional(string), undefined) in object vs standalone",
+        v.object({ a: v.fallback(v.optional(v.string()), undefined) }),
+        [{}, { a: 123 }, { a: "ok" }, { a: undefined }],
+      ],
+      [
+        "v.looseObject & v.objectWithRest own-only keys & blocked proto/constructor/prototype",
+        v.objectWithRest({}, v.number()),
+        [inherited, protoOwn, { constructor: "bad", prototype: "bad", toString: 3, a: 1 }],
+      ],
+      [
+        "v.record trim -> __proto__ & constructor validation order",
+        v.record(v.pipe(v.string(), v.trim()), v.number()),
+        [{ " __proto__ ": "bad" }, { " __proto__ ": 1, " constructor ": 2, a: 3 }, { constructor: "ignored", a: 1 }],
+      ],
+      [
+        "v.tuple strips extra & keeps missing slots",
+        v.tuple([v.string(), v.optional(v.number())]),
+        [["a"], ["a", 1, "extra"], ["a", undefined]],
+      ],
+      [
+        "v.set maxSize after trim dedup",
+        v.pipe(v.set(v.pipe(v.string(), v.trim())), v.maxSize(1)),
+        [new Set(["a", " a "]), new Set(["a", "b"])],
+      ],
+      [
+        "v.intersect strict+strict & nan+nan",
+        v.intersect([v.strictObject({ a: v.string() }), v.strictObject({ b: v.number() })]),
+        [{ a: "x", b: 1 }, { a: "x" }],
+      ],
+      [
+        "v.intersect nan+nan",
+        v.intersect([v.nan(), v.nan()]),
+        [Number.NaN, 0, "NaN"],
+      ],
+      [
+        "v.object declared __proto__ validates input",
+        v.object(declaredProtoEntries),
+        [{}, Object.create(null), Object.defineProperty({}, "__proto__", { value: 42, enumerable: true })],
+      ],
+      [
+        "v.strictObject 7 keys non-enum + extra",
+        strict7,
+        [nonEnum7, { k0: "0", k1: "1", k2: "2", k3: "3", k4: "4", k5: "5", k6: "6" }],
+      ],
+    ];
+
+    for (const [desc, schema, inputs] of cases) {
+      const failure = await verifyValibotSchemaCase(
+        { description: desc, schema, sampleArb: fc.constant(null) },
+        inputs,
+      );
+      expect(failure).toBeNull();
+    }
+
+    // Pipe validation actions after v.fallback() must fail fast instead of silently reordering
+    expect(() =>
+      compileValibotToCode(v.pipe(v.fallback(v.string(), "fb"), v.minLength(5)), { target: "parser" }),
+    ).toThrow(TurboSchemaCompileError);
   });
 });
 
@@ -573,4 +788,9 @@ export class TestDO extends DurableObject {
       await rm(dir, { recursive: true, force: true });
     }
   }, 60_000);
+
+  test("zero-code-change auto-mode AST fuzzer: multi-file, nested cross-lib, extend chains, shadowing, optional chaining, decoys, and pruning", async () => {
+    const failures = await runAutoModeFuzzCampaign(20260405, 16);
+    expect(failures).toEqual([]);
+  }, 90_000);
 });

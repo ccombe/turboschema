@@ -187,6 +187,64 @@ function collectBlockDeclaredNames(stmts: ts.NodeArray<ts.Statement>, out: Set<s
   }
 }
 
+/**
+ * Returns the lexical scope inside `node`, adding any parameters or local declarations
+ * introduced by function/method bodies, blocks, catch clauses, for-loops, and switch case blocks.
+ */
+function extendLexicalScope(
+  node: ts.Node,
+  scope: ReadonlySet<string>,
+  sf?: ts.SourceFile,
+): ReadonlySet<string> {
+  if (
+    ts.isArrowFunction(node) ||
+    ts.isFunctionExpression(node) ||
+    ts.isFunctionDeclaration(node) ||
+    ts.isMethodDeclaration(node) ||
+    ts.isConstructorDeclaration(node) ||
+    ts.isGetAccessorDeclaration(node) ||
+    ts.isSetAccessorDeclaration(node)
+  ) {
+    const added = new Set<string>(scope);
+    if (
+      (ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node)) &&
+      node.name &&
+      (!sf || node.parent !== sf)
+    ) {
+      added.add(node.name.text);
+    }
+    for (const param of node.parameters) collectBindingNames(param.name, added);
+    return added;
+  }
+  if (ts.isBlock(node)) {
+    const added = new Set<string>(scope);
+    collectBlockDeclaredNames(node.statements, added);
+    return added;
+  }
+  if (ts.isCaseBlock(node)) {
+    const added = new Set<string>(scope);
+    for (const clause of node.clauses) {
+      collectBlockDeclaredNames(clause.statements, added);
+    }
+    return added;
+  }
+  if (ts.isCatchClause(node) && node.variableDeclaration) {
+    const added = new Set<string>(scope);
+    collectBindingNames(node.variableDeclaration.name, added);
+    return added;
+  }
+  if (
+    (ts.isForStatement(node) || ts.isForInStatement(node) || ts.isForOfStatement(node)) &&
+    node.initializer &&
+    ts.isVariableDeclarationList(node.initializer)
+  ) {
+    const added = new Set<string>(scope);
+    for (const decl of node.initializer.declarations) collectBindingNames(decl.name, added);
+    return added;
+  }
+  return scope;
+}
+
 function findMacroImports(
   sf: ts.SourceFile,
   packageNames: ReadonlySet<string>,
@@ -236,7 +294,7 @@ function findMacroCalls(
   const calls: MacroCallSite[] = [];
 
   function walk(node: ts.Node, shadowed: ReadonlySet<string>): void {
-    if (ts.isCallExpression(node) && node.arguments.length >= 1) {
+    if (ts.isCallExpression(node) && !ts.isOptionalChain(node) && node.arguments.length >= 1) {
       const expr = node.expression;
       let target: CompileTarget | undefined;
       let pkg: string | undefined;
@@ -246,6 +304,7 @@ function findMacroCalls(
         pkg = b?.packageName;
       } else if (
         ts.isPropertyAccessExpression(expr) &&
+        !expr.questionDotToken &&
         ts.isIdentifier(expr.expression) &&
         !shadowed.has(expr.expression.text)
       ) {
@@ -277,44 +336,7 @@ function findMacroCalls(
       }
     }
 
-    let nextShadowed = shadowed;
-    if (
-      ts.isArrowFunction(node) ||
-      ts.isFunctionExpression(node) ||
-      ts.isFunctionDeclaration(node) ||
-      ts.isMethodDeclaration(node) ||
-      ts.isConstructorDeclaration(node) ||
-      ts.isGetAccessorDeclaration(node) ||
-      ts.isSetAccessorDeclaration(node)
-    ) {
-      const added = new Set<string>(shadowed);
-      if (
-        (ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node)) &&
-        node.name &&
-        node.parent !== sf
-      ) {
-        added.add(node.name.text);
-      }
-      for (const param of node.parameters) collectBindingNames(param.name, added);
-      nextShadowed = added;
-    } else if (ts.isBlock(node)) {
-      const added = new Set<string>(shadowed);
-      collectBlockDeclaredNames(node.statements, added);
-      nextShadowed = added;
-    } else if (ts.isCatchClause(node) && node.variableDeclaration) {
-      const added = new Set<string>(shadowed);
-      collectBindingNames(node.variableDeclaration.name, added);
-      nextShadowed = added;
-    } else if (
-      (ts.isForStatement(node) || ts.isForInStatement(node) || ts.isForOfStatement(node)) &&
-      node.initializer &&
-      ts.isVariableDeclarationList(node.initializer)
-    ) {
-      const added = new Set<string>(shadowed);
-      for (const decl of node.initializer.declarations) collectBindingNames(decl.name, added);
-      nextShadowed = added;
-    }
-
+    const nextShadowed = extendLexicalScope(node, shadowed, sf);
     ts.forEachChild(node, (child) => walk(child, nextShadowed));
   }
 
@@ -351,49 +373,13 @@ function collectReferencedIdentifiers(root: ts.Node): Set<string> {
       return;
     }
 
-    let nextScope = scope;
-    if (
-      ts.isArrowFunction(node) ||
-      ts.isFunctionExpression(node) ||
-      ts.isFunctionDeclaration(node) ||
-      ts.isMethodDeclaration(node) ||
-      ts.isConstructorDeclaration(node) ||
-      ts.isGetAccessorDeclaration(node) ||
-      ts.isSetAccessorDeclaration(node)
-    ) {
-      const added = new Set<string>(scope);
-      if ((ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node)) && node.name) {
-        added.add(node.name.text);
-      }
-      for (const param of node.parameters) collectBindingNames(param.name, added);
-      nextScope = added;
-    } else if (ts.isBlock(node)) {
-      const added = new Set<string>(scope);
-      collectBlockDeclaredNames(node.statements, added);
-      nextScope = added;
-    } else if (ts.isCatchClause(node) && node.variableDeclaration) {
-      const added = new Set<string>(scope);
-      collectBindingNames(node.variableDeclaration.name, added);
-      nextScope = added;
-    } else if (
-      (ts.isForStatement(node) || ts.isForInStatement(node) || ts.isForOfStatement(node)) &&
-      node.initializer &&
-      ts.isVariableDeclarationList(node.initializer)
-    ) {
-      const added = new Set<string>(scope);
-      for (const decl of node.initializer.declarations) collectBindingNames(decl.name, added);
-      nextScope = added;
-    } else if (ts.isVariableDeclaration(node) && node !== root) {
+    if (ts.isVariableDeclaration(node)) {
       // Only traverse the initializer (not the binding pattern LHS!)
       if (node.initializer) walk(node.initializer, scope);
       return;
     }
 
-    if (ts.isVariableDeclaration(node) && node === root) {
-      if (node.initializer) walk(node.initializer, scope);
-      return;
-    }
-
+    const nextScope = extendLexicalScope(node, scope);
     ts.forEachChild(node, (child) => walk(child, nextScope));
   }
 
@@ -618,11 +604,22 @@ function collectRemainingRefs(
     return excludedSpans.some((s) => start >= s.start && end <= s.end);
   }
 
-  function walk(node: ts.Node): void {
+  function walk(node: ts.Node, scope: ReadonlySet<string>): void {
     if (ts.isStatement(node) && prunedStmts.has(node)) return;
     if (ts.isImportDeclaration(node)) return;
     if (ts.isTypeNode(node)) return;
     if (isExcluded(node)) return;
+
+    if (ts.isParameter(node)) {
+      // Traverse parameter default initializer only (not parameter binding name)
+      if (node.initializer) walk(node.initializer, scope);
+      return;
+    }
+    if (ts.isVariableDeclaration(node)) {
+      // Traverse variable initializer (and default values in destructuring patterns, not bound names)
+      if (node.initializer) walk(node.initializer, scope);
+      return;
+    }
 
     if (ts.isIdentifier(node)) {
       const parent = node.parent;
@@ -630,20 +627,25 @@ function collectRemainingRefs(
         parent &&
         ((ts.isPropertyAccessExpression(parent) && parent.name === node) ||
           (ts.isPropertyAssignment(parent) && parent.name === node) ||
+          (ts.isMethodDeclaration(parent) && parent.name === node) ||
+          (ts.isBindingElement(parent) && parent.propertyName === node) ||
           (ts.isVariableDeclaration(parent) && parent.name === node) ||
           (ts.isFunctionDeclaration(parent) && parent.name === node) ||
           (ts.isClassDeclaration(parent) && parent.name === node))
       ) {
         return;
       }
-      refs.add(node.text);
+      if (!scope.has(node.text)) {
+        refs.add(node.text);
+      }
       return;
     }
 
-    ts.forEachChild(node, walk);
+    const nextScope = extendLexicalScope(node, scope, sf);
+    ts.forEachChild(node, (child) => walk(child, nextScope));
   }
 
-  walk(sf);
+  walk(sf, new Set<string>());
   return refs;
 }
 
@@ -896,6 +898,7 @@ function moduleMentionsZod(
   try {
     text = readFileSync(filePath, "utf8");
   } catch {
+
     return false;
   }
   if (/from\s+["']zod(?:\/[^"']*)?["']/.test(text)) {
@@ -916,6 +919,7 @@ function moduleMentionsZod(
     }
     match = re.exec(text);
   }
+
   return false;
 }
 
@@ -938,6 +942,7 @@ function findAutoImports(
   const zodImportDecls = new Set<ts.ImportDeclaration>();
   const externalZodCandidates = new Set<string>();
   const externalImportDecls = new Set<ts.ImportDeclaration>();
+  const moduleZodCache = new Map<string, boolean>();
 
   for (const stmt of sf.statements) {
     if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier)) continue;
@@ -1020,12 +1025,25 @@ function isSchemaBuilderChain(expr: ts.Expression, roots: ReadonlySet<string>): 
   return isSchemaBuilderChain(callee, roots);
 }
 
+function unwrapExpr(expr: ts.Expression): ts.Expression {
+  let cur = expr;
+  while (
+    ts.isParenthesizedExpression(cur) ||
+    ts.isAsExpression(cur) ||
+    ts.isSatisfiesExpression(cur)
+  ) {
+    cur = cur.expression;
+  }
+  return cur;
+}
+
 function collectLocalZodSchemas(
   sf: ts.SourceFile,
   zodBindings: ReadonlySet<string>,
   externalZodCandidates: ReadonlySet<string>,
 ): Set<string> {
   const known = new Set<string>([...zodBindings, ...externalZodCandidates]);
+  const schemaRefs = new Set<string>([...externalZodCandidates]);
   const localSchemas = new Set<string>();
 
   let changed = true;
@@ -1038,9 +1056,12 @@ function collectLocalZodSchemas(
         if (!ts.isIdentifier(decl.name) || !decl.initializer) continue;
         const name = decl.name.text;
         if (localSchemas.has(name)) continue;
-        if (isSchemaBuilderChain(decl.initializer, known)) {
+        const init = unwrapExpr(decl.initializer);
+        const isAlias = ts.isIdentifier(init) && schemaRefs.has(init.text);
+        if (isAlias || isSchemaBuilderChain(init, known)) {
           localSchemas.add(name);
           known.add(name);
+          schemaRefs.add(name);
           changed = true;
         }
       }
@@ -1078,7 +1099,7 @@ function findAutoCalls(
   function walk(node: ts.Node, shadowed: ReadonlySet<string>): void {
     if (isInsideAnySpan(sf, node, macroCallSpans)) return;
 
-    if (ts.isCallExpression(node)) {
+    if (ts.isCallExpression(node) && !ts.isOptionalChain(node)) {
       const expr = node.expression;
 
       // 1. Valibot auto-calls: v.parse(schema, input) / parse(schema, input) (exact 2 non-spread args)
@@ -1091,6 +1112,7 @@ function findAutoCalls(
             method = autoImports.valibotNamedFns.get(expr.text);
           } else if (
             ts.isPropertyAccessExpression(expr) &&
+            !expr.questionDotToken &&
             ts.isIdentifier(expr.expression) &&
             !shadowed.has(expr.expression.text) &&
             autoImports.valibotNamespaces.has(expr.expression.text)
@@ -1126,7 +1148,8 @@ function findAutoCalls(
       if (
         hasZodFrontend &&
         node.arguments.length === 1 &&
-        ts.isPropertyAccessExpression(expr)
+        ts.isPropertyAccessExpression(expr) &&
+        !expr.questionDotToken
       ) {
         const inputArg = node.arguments[0];
         const method = ZOD_AUTO_METHODS[expr.name.text];
@@ -1169,44 +1192,7 @@ function findAutoCalls(
       }
     }
 
-    let nextShadowed = shadowed;
-    if (
-      ts.isArrowFunction(node) ||
-      ts.isFunctionExpression(node) ||
-      ts.isFunctionDeclaration(node) ||
-      ts.isMethodDeclaration(node) ||
-      ts.isConstructorDeclaration(node) ||
-      ts.isGetAccessorDeclaration(node) ||
-      ts.isSetAccessorDeclaration(node)
-    ) {
-      const added = new Set<string>(shadowed);
-      if (
-        (ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node)) &&
-        node.name &&
-        node.parent !== sf
-      ) {
-        added.add(node.name.text);
-      }
-      for (const param of node.parameters) collectBindingNames(param.name, added);
-      nextShadowed = added;
-    } else if (ts.isBlock(node)) {
-      const added = new Set<string>(shadowed);
-      collectBlockDeclaredNames(node.statements, added);
-      nextShadowed = added;
-    } else if (ts.isCatchClause(node) && node.variableDeclaration) {
-      const added = new Set<string>(shadowed);
-      collectBindingNames(node.variableDeclaration.name, added);
-      nextShadowed = added;
-    } else if (
-      (ts.isForStatement(node) || ts.isForInStatement(node) || ts.isForOfStatement(node)) &&
-      node.initializer &&
-      ts.isVariableDeclarationList(node.initializer)
-    ) {
-      const added = new Set<string>(shadowed);
-      for (const decl of node.initializer.declarations) collectBindingNames(decl.name, added);
-      nextShadowed = added;
-    }
-
+    const nextShadowed = extendLexicalScope(node, shadowed, sf);
     ts.forEachChild(node, (child) => walk(child, nextShadowed));
   }
 

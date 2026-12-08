@@ -104,9 +104,8 @@ function collectVariantOptions(
 function extractPipeStringChecks(
   actions: ReadonlyArray<RawValibotItem>,
   path: string,
-): { checks: StringCheckIR[]; readonlyWrap: boolean } {
+): StringCheckIR[] {
   const checks: StringCheckIR[] = [];
-  let readonlyWrap = false;
 
   for (const action of actions) {
     if (action.kind === "metadata") continue;
@@ -114,9 +113,7 @@ function extractPipeStringChecks(
       switch (action.type) {
         case "brand":
         case "flavor":
-          continue;
         case "readonly":
-          readonlyWrap = true;
           continue;
         case "trim":
           checks.push({ kind: "overwrite", op: "trim" });
@@ -174,7 +171,7 @@ function extractPipeStringChecks(
         checks.push({ kind: "includes", needle: action.requirement, position: undefined });
         break;
       case "url":
-        checks.push({ kind: "url", protocol: undefined, hostname: undefined, normalize: false });
+        checks.push({ kind: "url", protocol: undefined, hostname: undefined, normalize: false, preserveRaw: true });
         break;
       case "ipv6":
         if (action.requirement instanceof RegExp) {
@@ -215,25 +212,20 @@ function extractPipeStringChecks(
     }
   }
 
-  return { checks, readonlyWrap };
+  return checks;
 }
 
 function extractPipeNumberChecks(
   actions: ReadonlyArray<RawValibotItem>,
   path: string,
-): { checks: NumberCheckIR[]; allowInfinity: boolean; readonlyWrap: boolean } {
+): { checks: NumberCheckIR[]; allowInfinity: boolean } {
   const checks: NumberCheckIR[] = [];
   let allowInfinity = true;
-  let readonlyWrap = false;
 
   for (const action of actions) {
     if (action.kind === "metadata") continue;
     if (action.kind === "transformation") {
-      if (action.type === "brand" || action.type === "flavor") continue;
-      if (action.type === "readonly") {
-        readonlyWrap = true;
-        continue;
-      }
+      if (action.type === "brand" || action.type === "flavor" || action.type === "readonly") continue;
       if (action.type === "transform" && isIdentityTransform(action.operation)) continue;
       fail(path, `unsupported Valibot number transformation '${action.type}'`);
     }
@@ -276,30 +268,25 @@ function extractPipeNumberChecks(
         break;
       case "multiple_of":
         if (typeof action.requirement !== "number") fail(path, "malformed multipleOf requirement");
-        checks.push({ kind: "multiple_of", value: action.requirement });
+        checks.push({ kind: "multiple_of", value: action.requirement, exact: true });
         break;
       default:
         fail(path, `unsupported Valibot number validation '${action.type}'`);
     }
   }
 
-  return { checks, allowInfinity, readonlyWrap };
+  return { checks, allowInfinity };
 }
 
 function extractPipeBigIntChecks(
   actions: ReadonlyArray<RawValibotItem>,
   path: string,
-): { checks: BigIntCheckIR[]; readonlyWrap: boolean } {
+): BigIntCheckIR[] {
   const checks: BigIntCheckIR[] = [];
-  let readonlyWrap = false;
   for (const action of actions) {
     if (action.kind === "metadata") continue;
     if (action.kind === "transformation") {
-      if (action.type === "brand" || action.type === "flavor") continue;
-      if (action.type === "readonly") {
-        readonlyWrap = true;
-        continue;
-      }
+      if (action.type === "brand" || action.type === "flavor" || action.type === "readonly") continue;
       if (action.type === "transform" && isIdentityTransform(action.operation)) continue;
       fail(path, `unsupported Valibot bigint transformation '${action.type}'`);
     }
@@ -329,23 +316,18 @@ function extractPipeBigIntChecks(
         fail(path, `unsupported Valibot bigint validation '${action.type}'`);
     }
   }
-  return { checks, readonlyWrap };
+  return checks;
 }
 
 function extractPipeDateChecks(
   actions: ReadonlyArray<RawValibotItem>,
   path: string,
-): { checks: DateCheckIR[]; readonlyWrap: boolean } {
+): DateCheckIR[] {
   const checks: DateCheckIR[] = [];
-  let readonlyWrap = false;
   for (const action of actions) {
     if (action.kind === "metadata") continue;
     if (action.kind === "transformation") {
-      if (action.type === "brand" || action.type === "flavor") continue;
-      if (action.type === "readonly") {
-        readonlyWrap = true;
-        continue;
-      }
+      if (action.type === "brand" || action.type === "flavor" || action.type === "readonly") continue;
       if (action.type === "transform" && isIdentityTransform(action.operation)) continue;
       fail(path, `unsupported Valibot date transformation '${action.type}'`);
     }
@@ -371,23 +353,18 @@ function extractPipeDateChecks(
         fail(path, `unsupported Valibot date validation '${action.type}'`);
     }
   }
-  return { checks, readonlyWrap };
+  return checks;
 }
 
 function extractPipeLengthChecks(
   actions: ReadonlyArray<RawValibotItem>,
   path: string,
-): { checks: LengthCheckIR[]; readonlyWrap: boolean } {
+): LengthCheckIR[] {
   const checks: LengthCheckIR[] = [];
-  let readonlyWrap = false;
   for (const action of actions) {
     if (action.kind === "metadata") continue;
     if (action.kind === "transformation") {
-      if (action.type === "brand" || action.type === "flavor") continue;
-      if (action.type === "readonly") {
-        readonlyWrap = true;
-        continue;
-      }
+      if (action.type === "brand" || action.type === "flavor" || action.type === "readonly") continue;
       if (action.type === "transform" && isIdentityTransform(action.operation)) continue;
       fail(path, `unsupported Valibot array transformation '${action.type}'`);
     }
@@ -412,23 +389,18 @@ function extractPipeLengthChecks(
         fail(path, `unsupported Valibot array validation '${action.type}'`);
     }
   }
-  return { checks, readonlyWrap };
+  return checks;
 }
 
 function extractPipeSizeChecks(
   actions: ReadonlyArray<RawValibotItem>,
   path: string,
-): { checks: SizeCheckIR[]; readonlyWrap: boolean } {
+): SizeCheckIR[] {
   const checks: SizeCheckIR[] = [];
-  let readonlyWrap = false;
   for (const action of actions) {
     if (action.kind === "metadata") continue;
     if (action.kind === "transformation") {
-      if (action.type === "brand" || action.type === "flavor") continue;
-      if (action.type === "readonly") {
-        readonlyWrap = true;
-        continue;
-      }
+      if (action.type === "brand" || action.type === "flavor" || action.type === "readonly") continue;
       if (action.type === "transform" && isIdentityTransform(action.operation)) continue;
       fail(path, `unsupported Valibot collection transformation '${action.type}'`);
     }
@@ -453,28 +425,29 @@ function extractPipeSizeChecks(
         fail(path, `unsupported Valibot collection validation '${action.type}'`);
     }
   }
-  return { checks, readonlyWrap };
+  return checks;
 }
 
-function extractGenericPipeFlags(
+function assertOnlyPassthroughPipeActions(
   actions: ReadonlyArray<RawValibotItem>,
   schemaType: string,
   path: string,
-): { readonlyWrap: boolean } {
-  let readonlyWrap = false;
+): void {
   for (const action of actions) {
     if (action.kind === "metadata") continue;
     if (action.kind === "transformation") {
-      if (action.type === "brand" || action.type === "flavor") continue;
-      if (action.type === "readonly") {
-        readonlyWrap = true;
-        continue;
-      }
+      if (action.type === "brand" || action.type === "flavor" || action.type === "readonly") continue;
       if (action.type === "transform" && isIdentityTransform(action.operation)) continue;
     }
     fail(path, `unsupported Valibot pipe action '${action.type}' on '${schemaType}'`);
   }
-  return { readonlyWrap };
+}
+
+function collectPipeActions(raw: RawValibotItem): RawValibotItem[] {
+  if (!raw.pipe || raw.pipe.length <= 1) return [];
+  const base = raw.pipe[0];
+  const inner = base && base !== raw ? collectPipeActions(base) : [];
+  return [...inner, ...raw.pipe.slice(1)];
 }
 
 export function extractValibotIR(schema: unknown): CompiledIR {
@@ -498,15 +471,31 @@ export function extractValibotIR(schema: unknown): CompiledIR {
     const existing = seen.get(raw);
     if (existing !== undefined) return existing;
 
-    // Handle v.fallback(schema, value) wrapper — Valibot sets `.fallback` on the cloned schema
-    if ("fallback" in raw && raw.fallback !== undefined) {
+    // Handle v.pipe(v.fallback(...), ...afterActions) cleanly without reordering fallback vs pipe actions
+    if (raw.pipe && raw.pipe.length > 1 && raw.pipe[0] && Object.hasOwn(raw.pipe[0], "fallback")) {
+      const afterActions = raw.pipe.slice(1);
+      assertOnlyPassthroughPipeActions(afterActions, "fallback", path);
+      const innerId = visit(raw.pipe[0], path);
+      seen.set(raw, innerId);
+      return innerId;
+    }
+
+    // Handle v.fallback(schema, value) wrapper — Valibot sets own property `.fallback` on the cloned schema
+    if (Object.hasOwn(raw, "fallback")) {
       if (typeof raw.fallback === "function") {
         fail(path, "dynamic v.fallback(() => ...) functions cannot be compiled AOT");
       }
       const fallbackVal = serializeConstValue(raw.fallback, `${path}(fallback)`);
-      const innerRaw: RawValibotItem = { ...raw, fallback: undefined };
+      const { fallback: _ignoredFallback, ...rest } = raw;
+      const innerRaw: RawValibotItem = rest;
       const innerId = visit(innerRaw, path);
-      const id = alloc({ kind: "catch", inner: innerId, value: fallbackVal });
+      const id = alloc({
+        kind: "catch",
+        inner: innerId,
+        value: fallbackVal,
+        fallbackOnMissing: raw.fallback !== undefined,
+        inheritOptionality: raw.fallback === undefined,
+      });
       seen.set(raw, id);
       return id;
     }
@@ -517,7 +506,7 @@ export function extractValibotIR(schema: unknown): CompiledIR {
         fail(path, "malformed v.lazy() schema (missing getter)");
       }
       if (raw.pipe && raw.pipe.length > 1) {
-        extractGenericPipeFlags(raw.pipe.slice(1), "lazy", path);
+        assertOnlyPassthroughPipeActions(collectPipeActions(raw), "lazy", path);
       }
       const id = nodes.length;
       nodes.push(undefined);
@@ -544,111 +533,94 @@ export function extractValibotIR(schema: unknown): CompiledIR {
     nodes.push(undefined);
     seen.set(raw, id);
 
-    // Extract pipe actions (element 0 of `raw.pipe` is the base schema itself)
-    const pipeActions = raw.pipe && raw.pipe.length > 1 ? raw.pipe.slice(1) : [];
-    const { node, readonlyWrap } = buildNodeWithPipe(raw, pipeActions, path);
-    if (readonlyWrap) {
-      const innerId = alloc(node);
-      nodes[id] = { kind: "readonly", inner: innerId };
-    } else {
-      nodes[id] = node;
-    }
+    // Extract flattened pipe actions across nested v.pipe(v.pipe(base, ...), ...)
+    const pipeActions = collectPipeActions(raw);
+    nodes[id] = buildNodeWithPipe(raw, pipeActions, path);
     return id;
   }
 
   function buildNode(raw: RawValibotItem, path: string): IRNode {
-    const pipeActions = raw.pipe && raw.pipe.length > 1 ? raw.pipe.slice(1) : [];
-    const { node, readonlyWrap } = buildNodeWithPipe(raw, pipeActions, path);
-    if (readonlyWrap) {
-      const innerId = alloc(node);
-      return { kind: "readonly", inner: innerId };
-    }
-    return node;
+    const pipeActions = collectPipeActions(raw);
+    return buildNodeWithPipe(raw, pipeActions, path);
   }
 
   function buildNodeWithPipe(
     raw: RawValibotItem,
     actions: ReadonlyArray<RawValibotItem>,
     path: string,
-  ): { node: IRNode; readonlyWrap: boolean } {
+  ): IRNode {
     switch (raw.type) {
       case "string": {
-        const { checks, readonlyWrap } = extractPipeStringChecks(actions, path);
-        return {
-          node: { kind: "string", coerce: false, checks, lengthUnit: "utf16" },
-          readonlyWrap,
-        };
+        const checks = extractPipeStringChecks(actions, path);
+        return { kind: "string", coerce: false, checks, lengthUnit: "utf16" };
       }
 
       case "number": {
-        const { checks, allowInfinity, readonlyWrap } = extractPipeNumberChecks(actions, path);
-        return {
-          node: { kind: "number", coerce: false, checks, allowInfinity },
-          readonlyWrap,
-        };
+        const { checks, allowInfinity } = extractPipeNumberChecks(actions, path);
+        return { kind: "number", coerce: false, checks, allowInfinity };
       }
 
       case "bigint": {
-        const { checks, readonlyWrap } = extractPipeBigIntChecks(actions, path);
-        return { node: { kind: "bigint", coerce: false, checks }, readonlyWrap };
+        const checks = extractPipeBigIntChecks(actions, path);
+        return { kind: "bigint", coerce: false, checks };
       }
 
       case "boolean": {
-        const { readonlyWrap } = extractGenericPipeFlags(actions, "boolean", path);
-        return { node: { kind: "boolean", coerce: false }, readonlyWrap };
+        assertOnlyPassthroughPipeActions(actions, "boolean", path);
+        return { kind: "boolean", coerce: false };
       }
 
       case "date": {
-        const { checks, readonlyWrap } = extractPipeDateChecks(actions, path);
-        return { node: { kind: "date", coerce: false, checks }, readonlyWrap };
+        const checks = extractPipeDateChecks(actions, path);
+        return { kind: "date", coerce: false, checks };
       }
 
       case "null": {
-        const { readonlyWrap } = extractGenericPipeFlags(actions, "null", path);
-        return { node: { kind: "null" }, readonlyWrap };
+        assertOnlyPassthroughPipeActions(actions, "null", path);
+        return { kind: "null" };
       }
 
       case "undefined": {
-        const { readonlyWrap } = extractGenericPipeFlags(actions, "undefined", path);
-        return { node: { kind: "undefined" }, readonlyWrap };
+        assertOnlyPassthroughPipeActions(actions, "undefined", path);
+        return { kind: "undefined" };
       }
 
       case "void": {
-        const { readonlyWrap } = extractGenericPipeFlags(actions, "void", path);
-        return { node: { kind: "void" }, readonlyWrap };
+        assertOnlyPassthroughPipeActions(actions, "void", path);
+        return { kind: "void" };
       }
 
       case "nan": {
-        const { readonlyWrap } = extractGenericPipeFlags(actions, "nan", path);
-        return { node: { kind: "nan" }, readonlyWrap };
+        assertOnlyPassthroughPipeActions(actions, "nan", path);
+        return { kind: "nan" };
       }
 
       case "any": {
-        const { readonlyWrap } = extractGenericPipeFlags(actions, "any", path);
-        return { node: { kind: "any" }, readonlyWrap };
+        assertOnlyPassthroughPipeActions(actions, "any", path);
+        return { kind: "any" };
       }
 
       case "unknown": {
-        const { readonlyWrap } = extractGenericPipeFlags(actions, "unknown", path);
-        return { node: { kind: "unknown" }, readonlyWrap };
+        assertOnlyPassthroughPipeActions(actions, "unknown", path);
+        return { kind: "unknown" };
       }
 
       case "never": {
-        const { readonlyWrap } = extractGenericPipeFlags(actions, "never", path);
-        return { node: { kind: "never" }, readonlyWrap };
+        assertOnlyPassthroughPipeActions(actions, "never", path);
+        return { kind: "never" };
       }
 
       case "literal": {
-        const { readonlyWrap } = extractGenericPipeFlags(actions, "literal", path);
+        assertOnlyPassthroughPipeActions(actions, "literal", path);
         if (!isPrimitiveLiteral(raw.literal)) {
           fail(path, `non-primitive literal '${typeof raw.literal}' is not supported`);
         }
-        return { node: { kind: "literal", values: [raw.literal] }, readonlyWrap };
+        return { kind: "literal", values: [raw.literal] };
       }
 
       case "picklist":
       case "enum": {
-        const { readonlyWrap } = extractGenericPipeFlags(actions, raw.type, path);
+        assertOnlyPassthroughPipeActions(actions, raw.type, path);
         const opts = Array.isArray(raw.options) ? raw.options : [];
         const values: Array<string | number> = [];
         for (const opt of opts) {
@@ -657,14 +629,14 @@ export function extractValibotIR(schema: unknown): CompiledIR {
           }
           values.push(opt);
         }
-        return { node: { kind: "enum", values }, readonlyWrap };
+        return { kind: "enum", values };
       }
 
       case "object":
       case "strict_object":
       case "loose_object":
       case "object_with_rest": {
-        const { readonlyWrap } = extractGenericPipeFlags(actions, raw.type, path);
+        assertOnlyPassthroughPipeActions(actions, raw.type, path);
         const entries = raw.entries ?? {};
         const properties: ObjectPropertyIR[] = [];
         for (const [k, propSchema] of Object.entries(entries)) {
@@ -681,161 +653,152 @@ export function extractValibotIR(schema: unknown): CompiledIR {
           mode = { kind: "strip" };
         }
         return {
-          node: { kind: "object", mode, properties, acceptsArray: true, skipProtoKeys: true },
-          readonlyWrap,
+          kind: "object",
+          mode,
+          properties,
+          acceptsArray: true,
+          ownExtraKeys: true,
         };
       }
 
       case "array": {
-        const { checks, readonlyWrap } = extractPipeLengthChecks(actions, path);
-        return {
-          node: { kind: "array", element: visit(raw.item, `${path}[]`), checks },
-          readonlyWrap,
-        };
+        const checks = extractPipeLengthChecks(actions, path);
+        return { kind: "array", element: visit(raw.item, `${path}[]`), checks };
       }
 
       case "tuple":
       case "tuple_with_rest": {
-        const { readonlyWrap } = extractGenericPipeFlags(actions, raw.type, path);
+        assertOnlyPassthroughPipeActions(actions, raw.type, path);
         const items = (raw.items ?? []).map((item, i) => visit(item, `${path}[${i}]`));
         const rest = raw.type === "tuple_with_rest" ? visit(raw.rest, `${path}[...]`) : null;
-        return { node: { kind: "tuple", items, rest }, readonlyWrap };
+        return { kind: "tuple", items, rest, stripExtra: true };
       }
 
       case "record": {
-        const { readonlyWrap } = extractGenericPipeFlags(actions, "record", path);
+        assertOnlyPassthroughPipeActions(actions, "record", path);
         const keyId = visit(raw.key, `${path}.<key>`);
         const valueId = visit(raw.value, `${path}.<value>`);
         return {
-          node: {
-            kind: "record",
-            key: keyId,
-            value: valueId,
-            partial: true,
-            requiredKeys: null,
-            skipProtoKeys: true,
-          },
-          readonlyWrap,
+          kind: "record",
+          key: keyId,
+          value: valueId,
+          partial: true,
+          requiredKeys: null,
+          skipProtoKeys: true,
         };
       }
 
       case "set": {
-        const { checks, readonlyWrap } = extractPipeSizeChecks(actions, path);
+        const checks = extractPipeSizeChecks(actions, path);
         return {
-          node: { kind: "set", value: visit(raw.value, `${path}<set>`), checks },
-          readonlyWrap,
+          kind: "set",
+          value: visit(raw.value, `${path}<set>`),
+          checks,
+          checkSizeAfterTransform: true,
         };
       }
 
       case "map": {
-        const { checks, readonlyWrap } = extractPipeSizeChecks(actions, path);
+        const checks = extractPipeSizeChecks(actions, path);
         return {
-          node: {
-            kind: "map",
-            key: visit(raw.key, `${path}<key>`),
-            value: visit(raw.value, `${path}<value>`),
-            checks,
-          },
-          readonlyWrap,
+          kind: "map",
+          key: visit(raw.key, `${path}<key>`),
+          value: visit(raw.value, `${path}<value>`),
+          checks,
+          checkSizeAfterTransform: true,
         };
       }
 
       case "optional": {
-        const { readonlyWrap } = extractGenericPipeFlags(actions, "optional", path);
+        assertOnlyPassthroughPipeActions(actions, "optional", path);
         const inner = visit(raw.wrapped, path);
         if ("default" in raw && raw.default !== undefined) {
           if (typeof raw.default === "function") {
             fail(path, "dynamic v.optional(schema, () => ...) defaults cannot be compiled AOT");
           }
           const value = serializeConstValue(raw.default, `${path}(default)`);
-          return { node: { kind: "default", inner, value }, readonlyWrap };
+          return { kind: "prefault", inner, value };
         }
-        return { node: { kind: "optional", inner }, readonlyWrap };
+        return { kind: "optional", inner, shallow: true };
       }
 
       case "exact_optional": {
-        const { readonlyWrap } = extractGenericPipeFlags(actions, "exact_optional", path);
+        assertOnlyPassthroughPipeActions(actions, "exact_optional", path);
         if ("default" in raw && raw.default !== undefined) {
           fail(path, "v.exactOptional() with default value is not supported AOT");
         }
         const inner = visit(raw.wrapped, path);
-        return { node: { kind: "optional", inner, exact: true }, readonlyWrap };
+        return { kind: "optional", inner, exact: true, shallow: true };
       }
 
       case "nullable": {
-        const { readonlyWrap } = extractGenericPipeFlags(actions, "nullable", path);
+        assertOnlyPassthroughPipeActions(actions, "nullable", path);
         if ("default" in raw && raw.default !== undefined) {
           fail(path, "v.nullable() with default value is not supported AOT");
         }
-        return { node: { kind: "nullable", inner: visit(raw.wrapped, path) }, readonlyWrap };
+        return { kind: "nullable", inner: visit(raw.wrapped, path), shallow: true };
       }
 
       case "nullish": {
-        const { readonlyWrap } = extractGenericPipeFlags(actions, "nullish", path);
+        assertOnlyPassthroughPipeActions(actions, "nullish", path);
         if ("default" in raw && raw.default !== undefined) {
           fail(path, "v.nullish() with default value is not supported AOT");
         }
-        const nullableId = alloc({ kind: "nullable", inner: visit(raw.wrapped, path) });
-        return { node: { kind: "optional", inner: nullableId }, readonlyWrap };
+        const nullableId = alloc({ kind: "nullable", inner: visit(raw.wrapped, path), shallow: true });
+        return { kind: "optional", inner: nullableId, shallow: true };
       }
 
       case "undefinedable": {
-        const { readonlyWrap } = extractGenericPipeFlags(actions, "undefinedable", path);
+        assertOnlyPassthroughPipeActions(actions, "undefinedable", path);
         const inner = visit(raw.wrapped, path);
         if ("default" in raw && raw.default !== undefined) {
           if (typeof raw.default === "function") {
             fail(path, "dynamic v.undefinedable(schema, () => ...) defaults cannot be compiled AOT");
           }
           const value = serializeConstValue(raw.default, `${path}(default)`);
-          return { node: { kind: "default", inner, value }, readonlyWrap };
+          return { kind: "prefault", inner, value, requiredKey: true };
         }
         const undefId = alloc({ kind: "undefined" });
-        return {
-          node: { kind: "union", options: [inner, undefId], discriminator: null },
-          readonlyWrap,
-        };
+        return { kind: "union", options: [undefId, inner], discriminator: null, shallow: true };
       }
 
       case "non_optional": {
-        const { readonlyWrap } = extractGenericPipeFlags(actions, "non_optional", path);
-        return { node: { kind: "nonoptional", inner: visit(raw.wrapped, path) }, readonlyWrap };
+        assertOnlyPassthroughPipeActions(actions, "non_optional", path);
+        return { kind: "nonoptional", inner: visit(raw.wrapped, path) };
       }
 
       case "union": {
-        const { readonlyWrap } = extractGenericPipeFlags(actions, "union", path);
+        assertOnlyPassthroughPipeActions(actions, "union", path);
         const optionIds = (raw.options ?? []).map((opt, i) => visit(opt, `${path}|[${i}]`));
         const discriminator = tryBuildDiscriminator(nodes, optionIds);
-        return { node: { kind: "union", options: optionIds, discriminator }, readonlyWrap };
+        return { kind: "union", options: optionIds, discriminator, shallow: true };
       }
 
       case "variant": {
-        const { readonlyWrap } = extractGenericPipeFlags(actions, "variant", path);
+        assertOnlyPassthroughPipeActions(actions, "variant", path);
         if (typeof raw.key !== "string") fail(path, "malformed v.variant() discriminator key");
         const flatOpts: RawValibotItem[] = [];
         collectVariantOptions(raw.options ?? [], raw.key, path, flatOpts);
         const optionIds = flatOpts.map((opt, i) => visit(opt, `${path}|[${i}]`));
         const discriminator = tryBuildDiscriminator(nodes, optionIds, raw.key);
-        return { node: { kind: "union", options: optionIds, discriminator }, readonlyWrap };
+        return { kind: "union", options: optionIds, discriminator, shallow: true };
       }
 
       case "intersect": {
-        const { readonlyWrap } = extractGenericPipeFlags(actions, "intersect", path);
+        assertOnlyPassthroughPipeActions(actions, "intersect", path);
         const opts = raw.options ?? [];
         if (opts.length === 0) fail(path, "empty v.intersect() is not supported");
         let acc = visit(opts[0], `${path}&[0]`);
         for (let i = 1; i < opts.length; i++) {
           const right = visit(opts[i], `${path}&[${i}]`);
           if (i === opts.length - 1) {
-            return {
-              node: { kind: "intersection", left: acc, right, reconcileKeys: false },
-              readonlyWrap,
-            };
+            return { kind: "intersection", left: acc, right, preserveStrict: true };
           }
-          acc = alloc({ kind: "intersection", left: acc, right, reconcileKeys: false });
+          acc = alloc({ kind: "intersection", left: acc, right, preserveStrict: true });
         }
         const single = nodes[acc];
         if (!single) fail(path, "internal error in v.intersect()");
-        return { node: single, readonlyWrap };
+        return single;
       }
 
       case "custom":

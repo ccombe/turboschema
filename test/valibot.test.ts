@@ -236,7 +236,9 @@ describe("valibot-opt compiler — Valibot v1 parity & semantics", () => {
     const { parser: pRo } = await buildCompiledValibotParser(Ro);
     const input = { n: 5 };
     const out = pRo.parse(input);
-    expect(Object.isFrozen(out)).toBe(true);
+    const expectedRo = v.parse(Ro, { n: 5 });
+    expect(out).toEqual(expectedRo);
+    expect(Object.isFrozen(out)).toBe(Object.isFrozen(expectedRo));
     expect(Object.isFrozen(input)).toBe(false);
   });
 

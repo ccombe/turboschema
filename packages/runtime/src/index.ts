@@ -145,6 +145,19 @@ export function _floatSafeRemainder(val: number, step: number): number {
 }
 
 /**
+ * Validates a URL string without trimming or mutating it (Valibot v.url() semantics).
+ */
+export function _checkUrlRaw(raw: string): boolean {
+  try {
+    if (typeof URL.canParse === "function") return URL.canParse(raw);
+    new URL(raw);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Validates a URL string matching Zod v4's z.url() / z.httpUrl() semantics.
  * Returns the (trimmed / optionally normalized) string on success, or null on failure.
  */
@@ -293,11 +306,15 @@ export function _str(value: string): string {
 }
 
 /**
- * Merges two parsed values for z.intersection(), matching Zod v4's mergeValues().
+ * Merges two parsed values for z.intersection() / v.intersect().
+ * When `allowNaN` is true (Valibot), merges NaN with NaN.
  * Returns _ERR on incompatible merge.
  */
-export function _mergeValues(a: unknown, b: unknown): unknown {
+export function _mergeValues(a: unknown, b: unknown, allowNaN = false): unknown {
   if (a === b) return a;
+  if (allowNaN && typeof a === "number" && typeof b === "number" && Number.isNaN(a) && Number.isNaN(b)) {
+    return a;
+  }
   if (a instanceof Date && b instanceof Date) {
     return a.getTime() === b.getTime() ? a : _ERR;
   }
@@ -310,7 +327,7 @@ export function _mergeValues(a: unknown, b: unknown): unknown {
     for (const [key, bv] of Object.entries(b)) {
       if (key === "__proto__") continue;
       if (Object.hasOwn(out, key)) {
-        const m = _mergeValues(out[key], bv);
+        const m = _mergeValues(out[key], bv, allowNaN);
         if (m === _ERR) return _ERR;
         out[key] = m;
       } else {
@@ -323,7 +340,7 @@ export function _mergeValues(a: unknown, b: unknown): unknown {
     if (a.length !== b.length) return _ERR;
     const out = new Array<unknown>(a.length);
     for (let i = 0; i < a.length; i++) {
-      const m = _mergeValues(a[i], b[i]);
+      const m = _mergeValues(a[i], b[i], allowNaN);
       if (m === _ERR) return _ERR;
       out[i] = m;
     }
