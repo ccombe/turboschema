@@ -6,7 +6,7 @@
     "packages/*"
   ],
   "scripts": {
-    "test": "bun test",
+    "test": "bun test test/",
     "fuzz": "bun test/fuzz/cli.ts",
     "check": "tsc --noEmit",
     "lint": "semguard check",
