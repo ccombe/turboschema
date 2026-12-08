@@ -10,6 +10,7 @@
     "lint": "semguard check",
     "specs:check": "spock test specs/",
     "test": "bun test",
+    "fuzz": "bun test/fuzz-cli.ts",
     "bench": "bun bench/run.ts",
     "bench:workerd": "bun bench/workerd.ts"
   },

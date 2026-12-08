@@ -1,0 +1,576 @@
+/**
+ * Permanent fuzz & regression test suite for zod-opt:
+ *  - Fast randomized differential fuzzing against live Zod v4 (parser, json, stringify)
+ *  - AST transform fuzzer for @zod-opt/transform
+ *  - Targeted regression tests for every bug discovered during fuzzing
+ */
+
+import { describe, expect, test } from "bun:test";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import * as esbuild from "esbuild";
+import fc from "fast-check";
+import ts from "typescript";
+import { z } from "zod";
+import { transformSource } from "@zod-opt/transform";
+import { runFuzzCampaign, verifySchemaCase } from "./fuzz-lib.ts";
+import { buildCompiledParser, buildCompiledStringifier } from "./helpers.ts";
+
+z.config({ jitless: true });
+
+const RUNTIME_ENTRY = resolve(import.meta.dir, "../packages/core/src/runtime.ts");
+const NODE_MODULES_DIR = resolve(import.meta.dir, "../node_modules");
+
+function assertNoTsSyntaxErrors(code: string, fileName: string): void {
+  const sf = ts.createSourceFile(fileName, code, ts.ScriptTarget.ESNext, true, ts.ScriptKind.TS);
+  const rawDiags: unknown = Reflect.get(sf, "parseDiagnostics");
+  const diagnostics = Array.isArray(rawDiags) ? rawDiags : [];
+  if (diagnostics.length > 0) {
+    const msgs = diagnostics.map((d: unknown) => {
+      const msg: unknown = typeof d === "object" && d !== null ? Reflect.get(d, "messageText") : String(d);
+      return typeof msg === "string" ? msg : ts.flattenDiagnosticMessageText(undefined, "\n");
+    });
+    throw new Error(`Syntax errors in ${fileName}: ${msgs.join("; ")}\n---\n${code}`);
+  }
+}
+
+interface ParserLike {
+  parse(v: unknown): unknown;
+  safeParse(v: unknown): { ok: boolean; value?: unknown };
+  is(v: unknown): boolean;
+}
+
+interface JsonParserLike {
+  parse(s: string): unknown;
+  safeParse(s: string): { ok: boolean; value?: unknown };
+}
+
+function isParserLike(v: unknown): v is ParserLike {
+  return (
+    typeof v === "object" &&
+    v !== null &&
+    typeof Reflect.get(v, "parse") === "function" &&
+    typeof Reflect.get(v, "safeParse") === "function" &&
+    typeof Reflect.get(v, "is") === "function"
+  );
+}
+
+function isJsonParserLike(v: unknown): v is JsonParserLike {
+  return (
+    typeof v === "object" &&
+    v !== null &&
+    typeof Reflect.get(v, "parse") === "function" &&
+    typeof Reflect.get(v, "safeParse") === "function"
+  );
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null;
+}
+
+async function bundleAndLoadTransformed(
+  dir: string,
+  fileName: string,
+  transformedCode: string,
+  virtualModules: ReadonlyArray<{ readonly id: string; readonly code: string }>,
+): Promise<{ bundleCode: string; exports: Record<string, unknown> }> {
+  const vMap = new Map(virtualModules.map((m) => [m.id, m.code]));
+  const entry = join(dir, fileName);
+  await writeFile(entry, transformedCode, "utf8");
+
+  const result = await esbuild.build({
+    entryPoints: [entry],
+    bundle: true,
+    format: "esm",
+    platform: "node",
+    external: ["cloudflare:workers"],
+    nodePaths: [NODE_MODULES_DIR],
+    write: false,
+    alias: {
+      "zod-opt/runtime": RUNTIME_ENTRY,
+    },
+    plugins: [
+      {
+        name: "zod-opt-test-virtual",
+        setup(build) {
+          build.onResolve({ filter: /^virtual:zod-opt\// }, (args) => ({
+            path: args.path,
+            namespace: "zod-opt-v",
+          }));
+          build.onLoad({ filter: /.*/, namespace: "zod-opt-v" }, (args) => {
+            const contents = vMap.get(args.path);
+            if (!contents) return null;
+            return { contents, loader: "js", resolveDir: dir };
+          });
+        },
+      },
+    ],
+  });
+
+  const bundleCode = result.outputFiles[0]?.text ?? "";
+  expect(bundleCode).not.toMatch(/\bnew\s+Function\b/);
+  expect(bundleCode).not.toMatch(/\beval\s*\(/);
+
+  const outPath = join(dir, `out-${Date.now()}-${Math.random().toString(36).slice(2)}.mjs`);
+  await writeFile(outPath, bundleCode, "utf8");
+  const rawMod: unknown = await import(pathToFileURL(outPath).href);
+  if (!isRecord(rawMod)) {
+    throw new Error("bundled module did not load as an object");
+  }
+  return { bundleCode, exports: rawMod };
+}
+
+describe("zod-opt randomized differential fuzzer", () => {
+  test("random Zod v4 schemas (depth 2) match live Zod v4 across parser, json, and stringify", async () => {
+    const failures = await runFuzzCampaign({
+      schemaCount: 60,
+      inputsPerSchema: 40,
+      seed: 20260401,
+      maxDepth: 2,
+    });
+    expect(failures).toEqual([]);
+  }, 60_000);
+
+  test("deep nested random Zod v4 schemas (depth 3) match live Zod v4", async () => {
+    const failures = await runFuzzCampaign({
+      schemaCount: 30,
+      inputsPerSchema: 30,
+      seed: 20260402,
+      maxDepth: 3,
+    });
+    expect(failures).toEqual([]);
+  }, 60_000);
+});
+
+describe("zod-opt regression tests for fuzz-discovered bugs", () => {
+  test("readonly() never mutates or freezes the caller's input object/array/set/map", async () => {
+    const ObjS = z.strictObject({ a: z.number(), tags: z.array(z.string()) }).readonly();
+    const ArrS = z.array(z.number()).readonly();
+    const SetS = z.set(z.string()).readonly();
+    const MapS = z.map(z.string(), z.number()).readonly();
+    const DiscS = z
+      .discriminatedUnion("type", [
+        z.strictObject({ type: z.literal("a"), v: z.number() }),
+        z.strictObject({ type: z.literal("b"), v: z.string() }),
+      ])
+      .readonly();
+
+    const [pObj, pArr, pSet, pMap, pDisc] = await Promise.all([
+      buildCompiledParser(ObjS),
+      buildCompiledParser(ArrS),
+      buildCompiledParser(SetS),
+      buildCompiledParser(MapS),
+      buildCompiledParser(DiscS),
+    ]);
+
+    const objIn = { a: 1, tags: ["x"] };
+    const objOut = pObj.parser.parse(objIn);
+    expect(Object.isFrozen(objIn)).toBe(false);
+    expect(Object.isFrozen(objOut)).toBe(true);
+    expect(objOut).toEqual(objIn);
+
+    const arrIn = [1, 2, 3];
+    const arrOut = pArr.parser.parse(arrIn);
+    expect(Object.isFrozen(arrIn)).toBe(false);
+    expect(Object.isFrozen(arrOut)).toBe(true);
+
+    const setIn = new Set(["a"]);
+    const setOut = pSet.parser.parse(setIn);
+    expect(Object.isFrozen(setIn)).toBe(false);
+    expect(Object.isFrozen(setOut)).toBe(true);
+
+    const mapIn = new Map([["k", 1]]);
+    const mapOut = pMap.parser.parse(mapIn);
+    expect(Object.isFrozen(mapIn)).toBe(false);
+    expect(Object.isFrozen(mapOut)).toBe(true);
+
+    const discIn = { type: "a" as const, v: 42 };
+    const discOut = pDisc.parser.parse(discIn);
+    expect(Object.isFrozen(discIn)).toBe(false);
+    expect(Object.isFrozen(discOut)).toBe(true);
+
+    const { parser: pAnyRo } = await buildCompiledParser(z.any().readonly());
+    const reIn = /abc/i;
+    const reOut = pAnyRo.parse(reIn);
+    expect(Object.isFrozen(reIn)).toBe(false);
+    expect(Object.isFrozen(reOut)).toBe(true);
+    expect(reOut).toBeInstanceOf(RegExp);
+  });
+
+  test("__proto__ stripping & rejection matches Zod v4 across object, strictObject, looseObject, catchall, record, and intersection", async () => {
+    const protoOwn = Object.defineProperty({}, "__proto__", {
+      value: { polluted: true },
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+    const protoNum = Object.defineProperty({}, "__proto__", {
+      value: 42,
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+    const declaredProtoShape: Record<string, z.ZodType> = {};
+    Object.defineProperty(declaredProtoShape, "__proto__", {
+      value: z.number(),
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+
+    const cases: Array<[string, z.ZodType, unknown[]]> = [
+      ["strictObject({})", z.strictObject({}), [protoOwn, {}]],
+      ["looseObject({})", z.looseObject({}), [protoOwn, {}]],
+      ["catchall", z.object({}).catchall(z.number()), [protoOwn, { a: 1 }]],
+      ["declared __proto__ strip", z.object(declaredProtoShape), [protoNum, {}]],
+      ["declared __proto__ strict", z.strictObject(declaredProtoShape), [protoNum, {}]],
+      ["record(string, number)", z.record(z.string(), z.number()), [protoOwn, { a: 1 }]],
+      ["partialRecord(literal, number)", z.partialRecord(z.literal(["k1"]), z.number()), [protoOwn, { k1: 1 }]],
+      ["record(trim, number) normalizing to __proto__", z.record(z.string().trim(), z.number()), [{ " __proto__ ": 1, a: 2 }]],
+      [
+        "strictObject wrapping partialRecord with __proto__",
+        z.strictObject({ payload: z.partialRecord(z.string().min(1), z.never()) }),
+        [{ payload: protoOwn }, { payload: {} }],
+      ],
+    ];
+
+    for (const [desc, schema, inputs] of cases) {
+      const failure = await verifySchemaCase({ description: desc, schema, sampleArb: fc.constant(null) }, inputs);
+      expect(failure).toBeNull();
+    }
+  });
+
+  test("object property optionality ladder (optin/optout) matches Zod v4 for undefined, void, any, unknown, coerce, optional, default, catch, nonoptional", async () => {
+    const schemas: Array<[string, z.ZodType]> = [
+      ["undefined", z.object({ k: z.undefined() })],
+      ["void", z.object({ k: z.void() })],
+      ["any", z.object({ k: z.any() })],
+      ["unknown", z.object({ k: z.unknown() })],
+      ["literal(undefined)", z.object({ k: z.literal(undefined) })],
+      ["coerce.string", z.object({ k: z.coerce.string() })],
+      ["optional(default)", z.object({ k: z.string().default("x").optional() })],
+      ["default(optional)", z.object({ k: z.string().optional().default("x") })],
+      ["nonoptional(default)", z.object({ k: z.string().default("x").nonoptional() })],
+      ["nonoptional(optional)", z.object({ k: z.string().optional().nonoptional() })],
+      ["catch(string)", z.object({ k: z.string().catch("fb") })],
+      ["catch(optional)", z.object({ k: z.string().optional().catch("fb") })],
+      ["strict undefined", z.strictObject({ k: z.undefined() })],
+      ["strict optional(default)", z.strictObject({ k: z.string().default("x").optional() })],
+    ];
+
+    const inputs = [{}, { k: undefined }, { k: "hi" }, { k: 123 }];
+    for (const [desc, schema] of schemas) {
+      const failure = await verifySchemaCase({ description: desc, schema, sampleArb: fc.constant(null) }, inputs);
+      expect(failure).toBeNull();
+    }
+  });
+
+  test("string codePointLength handles surrogate pairs/emoji in min/max/length", async () => {
+    const S = z.object({
+      a: z.string().min(2),
+      b: z.string().max(2),
+      c: z.string().length(2),
+    });
+    const inputs = [
+      { a: "🚀", b: "🚀", c: "🚀" },
+      { a: "🚀🚀", b: "🚀🚀", c: "🚀🚀" },
+      { a: "a🚀", b: "🚀🚀🚀", c: "ab" },
+      { a: "ab", b: "a🚀", c: "a🚀" },
+    ];
+    const failure = await verifySchemaCase({ description: "emoji lengths", schema: S, sampleArb: fc.constant(null) }, inputs);
+    expect(failure).toBeNull();
+  });
+
+  test("string formats: httpUrl, ipv6, cidrv6, base64, base64url, jwt, creditCard, iban match Zod v4", async () => {
+    const cases: Array<[string, z.ZodType, unknown[]]> = [
+      ["httpUrl", z.httpUrl(), ["https://example.com", "http://example.com/a", "http:example.com", "https:/bad", "ftp://example.com"]],
+      ["ipv6", z.ipv6(), ["::1", "2001:db8::1", "::1\n", "::@1\\", "127.0.0.1"]],
+      ["cidrv6", z.cidrv6(), ["2001:db8::/32", "::1/128", "::1/129", "::1/01", "::1\n/64"]],
+      ["base64", z.base64(), ["", "dGVzdA==", "YWJj", "abc", "dGVz\ndA=="]],
+      ["base64url", z.base64url(), ["", "dGVzdA", "a", "ab-_12", "bad+/"]],
+      ["jwt", z.jwt(), ["eyJhbGciOiJIUzI1NiJ9.e30.sig", "e30.e30.sig", "eyJ0eXAiOiJOT1QiLCJhbGciOiJIUzI1NiJ9.e30.sig", "a.b"]],
+      ["creditCard", z.creditCard(), ["4111111111111111", "4111-1111-1111-1111", "4111111111111112", "123"]],
+      ["iban", z.iban(), ["DE89370400440532013000", "GB82WEST12345698765432", "DE89370400440532013001", "DE00370400440532013000"]],
+    ];
+
+    for (const [desc, schema, inputs] of cases) {
+      const failure = await verifySchemaCase({ description: desc, schema, sampleArb: fc.constant(null) }, inputs);
+      expect(failure).toBeNull();
+    }
+  });
+
+  test("inherited prototype properties, sparse arrays, trailing optional tuples, and exhaustive records match Zod v4", async () => {
+    const inherited: Record<string, unknown> = Object.create({ a: "inherited", extra: 1 });
+    const sparse = new Array<unknown>(3);
+    sparse[0] = "a";
+    sparse[2] = "c";
+
+    const cases: Array<[string, z.ZodType, unknown[]]> = [
+      ["strictObject({}) on inherited", z.strictObject({}), [inherited, {}]],
+      ["looseObject({}) on inherited", z.looseObject({}), [inherited, {}]],
+      ["catchall on inherited", z.object({}).catchall(z.string()), [inherited, {}]],
+      ["partialRecord on inherited", z.partialRecord(z.string(), z.number()), [inherited, {}]],
+      ["array(optional) on sparse array", z.array(z.string().optional()), [sparse, ["a", undefined, "c"]]],
+      ["tuple trailing optional/default", z.tuple([z.string(), z.number().default(5), z.boolean().optional()]), [["a"], ["a", 2], ["a", 2, true], []]],
+      ["tuple([undefined], rest) on []", z.tuple([z.undefined()], z.number()), [[], [undefined], [undefined, 1], ["bad"]]],
+      ["exhaustive record with undefined value", z.record(z.enum(["a", "b"]), z.string().optional()), [{}, { a: "x" }, { a: "x", b: "y" }, { a: "x", c: "z" }]],
+      ["set trim with min/max/size", z.set(z.string().trim()).min(2).max(2), [new Set(["a", " a "]), new Set(["a", "b"]), new Set(["a", "b", " a "])]],
+      ["map trim with min/max/size", z.map(z.string().trim(), z.number()).min(2).max(2), [new Map([["a", 1], [" a ", 2]]), new Map([["a", 1], ["b", 2]])]],
+      ["intersection strict + strict", z.intersection(z.strictObject({ a: z.string() }), z.strictObject({ b: z.number() })), [{ a: "hi", b: 1 }, { a: "hi", b: 1, c: 2 }]],
+      ["intersection strict + record", z.intersection(z.strictObject({ a: z.string() }), z.record(z.enum(["b", "c"]), z.number())), [{ a: "hi", b: 1, c: 2 }, { a: "hi", b: 1, c: 2, d: 3 }]],
+      ["intersection strict + open record", z.intersection(z.strictObject({ a: z.string() }), z.record(z.string().startsWith("k_"), z.number())), [{ a: "hi", k_1: 1 }, { a: "hi", k_1: 1, bad: 2 }]],
+    ];
+
+    for (const [desc, schema, inputs] of cases) {
+      const failure = await verifySchemaCase({ description: desc, schema, sampleArb: fc.constant(null) }, inputs);
+      expect(failure).toBeNull();
+    }
+  });
+
+  test("stringifier handles undefined/any/function/toString/Invalid Date/extra-key catch/default safely", async () => {
+    const S1 = z.object({
+      toString: z.string().optional(),
+      u: z.undefined(),
+      a: z.any(),
+      d: z.date().default(new Date(Number.NaN)),
+    });
+    const f1 = await verifySchemaCase(
+      { description: "stringify tricky object", schema: S1, sampleArb: fc.constant(null) },
+      [{ u: undefined, a: () => 1 }, { u: undefined, a: "ok", toString: "own" }],
+    );
+    expect(f1).toBeNull();
+
+    const S2 = z.array(z.union([z.string(), z.undefined()]));
+    const { stringify: s2 } = await buildCompiledStringifier(S2);
+    expect(JSON.parse(s2(["a", undefined, "b"]))).toEqual(["a", null, "b"]);
+
+    const emptyObj: z.ZodType = z.object({});
+    const S3 = emptyObj.catch(() => ({ fallback: [1, 2] }));
+    const { stringify: s3 } = await buildCompiledStringifier(S3);
+    expect(JSON.parse(s3({ fallback: [1, 2] }))).toEqual({ fallback: [1, 2] });
+  });
+});
+
+describe("@zod-opt/transform AST fuzzer", () => {
+  test("handles aliased, namespace, multiple, re-exported, inline, helper, destructured, cloudflare:workers, shadowed, shebang, and colliding-var TS files", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "zod-opt-transform-fuzz-"));
+    try {
+      const helperFile = join(dir, "shared.ts");
+      await writeFile(
+        helperFile,
+        `import { z } from "zod";
+export const SharedSchemas = {
+  User: z.strictObject({ id: z.int32(), name: z.string().min(1) }),
+  Tag: z.enum(["a", "b"]),
+};
+export function makeEnvelope(kind: string) {
+  return z.strictObject({ kind: z.literal(kind), ok: z.boolean() });
+}
+`,
+        "utf8",
+      );
+
+      // 1. No-op cases: type-only imports & comments/strings containing compile(
+      const noOpSources = [
+        `import type { CompiledParser } from "zod-opt";
+// compile(z.string())
+const note = "import { compile } from 'zod-opt'; compile(x)";
+export type P = CompiledParser<string>;
+`,
+        `import { compile } from "zod-opt";
+export function shadowed(compile: (s: string) => string) {
+  return compile("not-a-schema");
+}
+`,
+      ];
+      for (const [idx, src] of noOpSources.entries()) {
+        const res = await transformSource(src, join(dir, `noop-${idx}.ts`));
+        expect(res).toBeNull();
+      }
+
+      // 2. Comprehensive adversarial TS file exercising every AST edge case at once!
+      const complexTs = `#!/usr/bin/env bun
+import { DurableObject } from "cloudflare:workers";
+import { z } from "zod";
+import { compile as c, compileJson as cj, compileStringify as cs } from "zod-opt";
+import * as zo from "zod-opt";
+import { SharedSchemas, makeEnvelope } from "./shared.ts";
+
+// Comment mentioning compile(fake) and "zod-opt"
+const __zodOpt_0 = "existing collision";
+const { User, Tag } = SharedSchemas;
+const InlineHelper = () => z.object({ a: z.string().trim() });
+function fnHelper(prefix: string) {
+  const shadow = (z: number) => z + 1;
+  void shadow(1);
+  return z.string().startsWith(prefix);
+}
+const MultiA = z.number().int(), MultiParser = c(MultiA);
+const ReExported = z.strictObject({ tag: Tag });
+export { ReExported };
+
+export const parseUser = c(User);
+export const parseUserDup = zo.compile(User);
+export const parseEnvJson = cj(makeEnvelope("ping"));
+export const stringifyUser = cs(User);
+export const parseInline = zo.compile(InlineHelper());
+export const parseFn = c(fnHelper("ok_"));
+export const parseMulti = MultiParser;
+export const parseReExported = c(ReExported);
+export const collisionCheck = __zodOpt_0;
+
+export function localShadow(c: (x: string) => string, zo: { compile: (x: number) => number }) {
+  return c("still-works") + String(zo.compile(7));
+}
+
+export class TestDO extends DurableObject {
+  check(raw: unknown) {
+    return parseUser.safeParse(raw);
+  }
+}
+`;
+
+      const res = await transformSource(complexTs, join(dir, "complex.ts"));
+      expect(res).not.toBeNull();
+      if (!res) return;
+
+      // Shebang preserved on line 1
+      expect(res.code.startsWith("#!/usr/bin/env bun\n")).toBe(true);
+      // Duplicate virtual modules deduplicated
+      const uniqueIds = new Set(res.virtualModules.map((m) => m.id));
+      expect(uniqueIds.size).toBe(res.virtualModules.length);
+      // Zero syntax errors in transformed TS and every virtual module
+      assertNoTsSyntaxErrors(res.code.replace(/^#!.*\n/, ""), "complex.ts");
+      for (const vm of res.virtualModules) {
+        assertNoTsSyntaxErrors(vm.code, vm.id);
+        expect(vm.code).not.toContain("new Function");
+      }
+
+      // Bundle without DurableObject class execution (test runtime exports via esbuild!)
+      const executableTs = res.code
+        .replace(/^#!.*\n/, "")
+        .replace(/import \{ DurableObject \} from "cloudflare:workers";/, "class DurableObject {}");
+      const { exports: mod } = await bundleAndLoadTransformed(
+        dir,
+        "complex-run.ts",
+        executableTs,
+        res.virtualModules,
+      );
+
+      const parseUser = mod.parseUser;
+      const parseEnvJson = mod.parseEnvJson;
+      const stringifyUser = mod.stringifyUser;
+      const parseInline = mod.parseInline;
+      const parseFn = mod.parseFn;
+      const parseMulti = mod.parseMulti;
+      const localShadow = mod.localShadow;
+
+      if (!isParserLike(parseUser)) throw new Error("parseUser is not a parser");
+      if (!isJsonParserLike(parseEnvJson)) throw new Error("parseEnvJson is not a json parser");
+      if (typeof stringifyUser !== "function") throw new Error("stringifyUser is not a function");
+      if (!isParserLike(parseInline)) throw new Error("parseInline is not a parser");
+      if (!isParserLike(parseFn)) throw new Error("parseFn is not a parser");
+      if (!isParserLike(parseMulti)) throw new Error("parseMulti is not a parser");
+      if (typeof localShadow !== "function") throw new Error("localShadow is not a function");
+
+      expect(parseUser.safeParse({ id: 1, name: "leo" })).toEqual({ ok: true, value: { id: 1, name: "leo" } });
+      expect(parseUser.safeParse({ id: 1, name: "" }).ok).toBe(false);
+      expect(parseEnvJson.safeParse('{"kind":"ping","ok":true}')).toEqual({
+        ok: true,
+        value: { kind: "ping", ok: true },
+      });
+      expect(stringifyUser({ id: 1, name: "leo" })).toBe('{"id":1,"name":"leo"}');
+      expect(parseInline.parse({ a: "  hi  ", extra: 1 })).toEqual({ a: "hi" });
+      expect(parseFn.is("ok_123")).toBe(true);
+      expect(parseFn.is("no_123")).toBe(false);
+      expect(parseMulti.is(42)).toBe(true);
+      expect(parseMulti.is(3.14)).toBe(false);
+      expect(mod.collisionCheck).toBe("existing collision");
+      expect(localShadow((s: string) => s, { compile: (n: number) => n * 2 })).toBe("still-works14");
+
+      // 3. Property-based AST transform fuzzing across random combinations of import styles,
+      // schema patterns, comments, cloudflare:workers imports, and shadowed identifiers!
+      const cases = fc.sample(
+        fc.record({
+          importStyle: fc.constantFrom<"named" | "alias" | "namespace">("named", "alias", "namespace"),
+          target: fc.constantFrom<"compile" | "compileJson" | "compileStringify">(
+            "compile",
+            "compileJson",
+            "compileStringify",
+          ),
+          useHelper: fc.boolean(),
+          includeCloudflare: fc.boolean(),
+          includeShadow: fc.boolean(),
+          includeTypeOnly: fc.boolean(),
+          includeShebang: fc.boolean(),
+          includeFakeComment: fc.boolean(),
+          schemaExpr: fc.constantFrom(
+            `z.strictObject({ a: z.string().min(1), b: z.int32() })`,
+            `z.object({ x: z.number().default(1), y: z.boolean().optional() })`,
+            `z.discriminatedUnion("t", [z.strictObject({ t: z.literal("a"), v: z.string() }), z.strictObject({ t: z.literal("b"), v: z.number() })])`,
+            `z.array(z.string().trim()).max(5)`,
+          ),
+        }),
+        { numRuns: 15, seed: 4242 },
+      );
+
+      for (const [idx, cfg] of cases.entries()) {
+        const lines: string[] = [];
+        if (cfg.includeShebang) lines.push("#!/usr/bin/env bun");
+        if (cfg.includeCloudflare) lines.push(`import { DurableObject } from "cloudflare:workers";`);
+        lines.push(`import { z } from "zod";`);
+        if (cfg.includeTypeOnly) lines.push(`import type { CompiledParser } from "zod-opt";`);
+
+        let callExpr: string;
+        if (cfg.importStyle === "named") {
+          lines.push(`import { ${cfg.target} } from "zod-opt";`);
+          callExpr = cfg.target;
+        } else if (cfg.importStyle === "alias") {
+          lines.push(`import { ${cfg.target} as myMacro } from "zod-opt";`);
+          callExpr = "myMacro";
+        } else {
+          lines.push(`import * as zo from "zod-opt";`);
+          callExpr = `zo.${cfg.target}`;
+        }
+
+        if (cfg.includeFakeComment) {
+          lines.push(`// compile(notReal) "zod-opt"`);
+          lines.push(`const fake = "compile(z.never())";`);
+        }
+
+        if (cfg.useHelper) {
+          lines.push(`function buildS() { return ${cfg.schemaExpr}; }`);
+          lines.push(`export const target = ${callExpr}(buildS());`);
+        } else {
+          lines.push(`const LocalS = ${cfg.schemaExpr};`);
+          lines.push(`export const target = ${callExpr}(LocalS);`);
+        }
+
+        if (cfg.includeShadow) {
+          lines.push(`export function f(${cfg.importStyle === "namespace" ? "zo" : callExpr}: (x: string) => string) { return ${cfg.importStyle === "namespace" ? "zo" : callExpr}; }`);
+        }
+        if (cfg.includeCloudflare) {
+          lines.push(`export class WorkerDO extends DurableObject { ping() { return target; } }`);
+        }
+
+        const src = lines.join("\n") + "\n";
+        const transformed = await transformSource(src, join(dir, `fuzz-${idx}.ts`));
+        expect(transformed).not.toBeNull();
+        if (!transformed) continue;
+
+        assertNoTsSyntaxErrors(transformed.code.replace(/^#!.*\n/, ""), `fuzz-${idx}.ts`);
+        expect(transformed.virtualModules.length).toBe(1);
+        for (const vm of transformed.virtualModules) {
+          assertNoTsSyntaxErrors(vm.code, vm.id);
+          expect(vm.code).not.toContain("new Function");
+        }
+        // Unexported local schema & zod import MUST be pruned!
+        expect(transformed.code).not.toContain(`from "zod"`);
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+});
