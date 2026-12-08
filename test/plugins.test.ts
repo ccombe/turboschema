@@ -13,7 +13,7 @@ import { turboschema as zodOpt } from "@turboschema/vite";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
 const RUNTIME_ENTRY = resolve(REPO_ROOT, "packages/runtime/src/index.ts");
-const PACKAGE_ENTRY = resolve(REPO_ROOT, "packages/zod-opt/src/index.ts");
+const PACKAGE_ENTRY = resolve(REPO_ROOT, "packages/zod/src/index.ts");
 
 async function createDoFixture(): Promise<{ dir: string; entry: string }> {
   const dir = await mkdtemp(join(tmpdir(), "zod-opt-fixture-"));
@@ -45,7 +45,7 @@ export const ClientMessage = z.discriminatedUnion("type", [JoinMessage, CursorMe
   const workerTs = `
 import { DurableObject } from "cloudflare:workers";
 import { z } from "zod";
-import { compile, compileJson, compileStringify } from "zod-opt";
+import { compile, compileJson, compileStringify } from "@turboschema/zod";
 import { ClientMessage } from "./schemas.ts";
 
 // Unused sibling pure Zod schema in the same file — must be pruned so zod tree-shakes to 0 B.
@@ -120,8 +120,8 @@ describe("zod-opt build plugins — end-to-end Durable Object bundling", () => {
         write: false,
         minify: false,
         alias: {
-          "zod-opt": PACKAGE_ENTRY,
-          "zod-opt/runtime": RUNTIME_ENTRY,
+          "@turboschema/zod": PACKAGE_ENTRY,
+          "@turboschema/zod/runtime": RUNTIME_ENTRY,
         },
         plugins: [
           zodOptEsbuild({
@@ -185,8 +185,8 @@ describe("zod-opt build plugins — end-to-end Durable Object bundling", () => {
         logLevel: "silent",
         resolve: {
           alias: {
-            "zod-opt/runtime": RUNTIME_ENTRY,
-            "zod-opt": PACKAGE_ENTRY,
+            "@turboschema/zod/runtime": RUNTIME_ENTRY,
+            "@turboschema/zod": PACKAGE_ENTRY,
           },
         },
         plugins: [
@@ -292,8 +292,8 @@ describe("zod-opt build plugins — end-to-end Durable Object bundling", () => {
         logLevel: "silent",
         resolve: {
           alias: {
-            "zod-opt/runtime": RUNTIME_ENTRY,
-            "zod-opt": PACKAGE_ENTRY,
+            "@turboschema/zod/runtime": RUNTIME_ENTRY,
+            "@turboschema/zod": PACKAGE_ENTRY,
           },
         },
         plugins: [zodOptRollup({ runtimeSpecifier: RUNTIME_ENTRY })],
@@ -319,8 +319,8 @@ describe("zod-opt build plugins — end-to-end Durable Object bundling", () => {
         externals: ["cloudflare:workers"],
         runtimeSpecifier: RUNTIME_ENTRY,
         alias: {
-          "zod-opt": PACKAGE_ENTRY,
-          "zod-opt/runtime": RUNTIME_ENTRY,
+          "@turboschema/zod": PACKAGE_ENTRY,
+          "@turboschema/zod/runtime": RUNTIME_ENTRY,
         },
       });
       expect(built.bytes).toBeGreaterThan(200);

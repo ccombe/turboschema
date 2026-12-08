@@ -349,7 +349,7 @@ class ParseEmitter {
         for (const c of node.checks) {
           switch (c.kind) {
             case "min_length":
-              if (utf16) {
+              if (utf16 || c.min <= 1) {
                 lines.push(
                   `${indent}if (${vVar}.length < ${c.min}) ${this.failStmt(`"string length < ${c.min}"`, propSegExpr)}`,
                 );
@@ -549,7 +549,7 @@ class ParseEmitter {
     for (const c of checks) {
       switch (c.kind) {
         case "min_length":
-          if (utf16) {
+          if (utf16 || c.min <= 1) {
             lines.push(`  if (v.length < ${c.min}) return _fail("string length < ${c.min}");`);
           } else {
             this.runtimeImports.add("_codePointLength");
@@ -813,7 +813,12 @@ class ParseEmitter {
     });
 
     const allRequiredNonProto = propMeta.every((m) => m.optin === undefined && !m.protoKey);
-    const trackOwnCount = !needsOutputObj && effectiveMode.kind === "strict" && !allRequiredNonProto;
+    const useInlineStrictKeyCheck = effectiveMode.kind === "strict" && node.properties.length <= 6;
+    const trackOwnCount =
+      !needsOutputObj &&
+      effectiveMode.kind === "strict" &&
+      !useInlineStrictKeyCheck &&
+      !allRequiredNonProto;
     const hasProtoKey = !needsOutputObj && propMeta.some((m) => m.protoKey);
     const needsSubValTracking = !needsOutputObj && activeProps.length > 0;
 
@@ -957,7 +962,7 @@ class ParseEmitter {
     }
 
     const ks =
-      effectiveMode.kind !== "strip"
+      effectiveMode.kind !== "strip" && !useInlineStrictKeyCheck
         ? this.addKeySet(node.properties.map((pr) => pr.key))
         : null;
 
@@ -979,7 +984,23 @@ class ParseEmitter {
     if (needsSubValTracking) zeroCopyGuardParts.push(`!_ch`);
 
     if (effectiveMode.kind === "strict") {
-      if (needsOutputObj) {
+      if (useInlineStrictKeyCheck) {
+        if (node.properties.length === 0) {
+          lines.push(`  for (const _k in v) return _fail("unrecognized keys");`);
+        } else {
+          const cond = node.properties.map((pr) => `_k !== ${jsString(pr.key)}`).join(" && ");
+          lines.push(`  for (const _k in v) { if (${cond}) return _fail("unrecognized keys"); }`);
+        }
+        if (needsOutputObj) {
+          lines.push(`  return _o;`);
+        } else {
+          lines.push(`  const _pr = Object.getPrototypeOf(v);`);
+          lines.push(`  if (${zeroCopyGuardParts.join(" && ")}) return v;`);
+          lines.push(`  const _m = {};`);
+          emitMaterializeProps("_m");
+          lines.push(`  return _m;`);
+        }
+      } else if (needsOutputObj) {
         lines.push(`  for (const _k in v) {`);
         lines.push(`    if (!${ks}.has(_k)) return _fail("unrecognized keys");`);
         lines.push(`  }`);
@@ -988,7 +1009,8 @@ class ParseEmitter {
         const expectedCount = allRequiredNonProto ? String(activeProps.length) : "_kn";
         lines.push(`  const _pr = Object.getPrototypeOf(v);`);
         lines.push(`  if (${zeroCopyGuardParts.join(" && ")}) {`);
-        lines.push(`    if (Object.keys(v).length !== ${expectedCount}) return _fail("unrecognized keys");`);
+        lines.push(`    let _kc = 0; for (const _k in v) _kc++;`);
+        lines.push(`    if (_kc !== ${expectedCount}) return _fail("unrecognized keys");`);
         lines.push(`    return v;`);
         lines.push(`  }`);
         lines.push(`  for (const _k in v) {`);

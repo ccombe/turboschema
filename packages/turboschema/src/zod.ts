@@ -9,4 +9,4 @@ export {
   type ParseErr,
   type ParseOk,
   type ParseResult,
-} from "zod-opt";
+} from "@turboschema/zod";

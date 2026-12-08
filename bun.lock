@@ -93,13 +93,13 @@
         "@turboschema/rollup": "workspace:*",
         "@turboschema/runtime": "workspace:*",
         "@turboschema/transform": "workspace:*",
+        "@turboschema/valibot": "workspace:*",
         "@turboschema/vite": "workspace:*",
-        "valibot-opt": "workspace:*",
-        "zod-opt": "workspace:*",
+        "@turboschema/zod": "workspace:*",
       },
     },
-    "packages/valibot-opt": {
-      "name": "valibot-opt",
+    "packages/valibot": {
+      "name": "@turboschema/valibot",
       "version": "0.1.0",
       "dependencies": {
         "@turboschema/codegen": "workspace:*",
@@ -120,8 +120,8 @@
         "vite": ">=5.0.0",
       },
     },
-    "packages/zod-opt": {
-      "name": "zod-opt",
+    "packages/zod": {
+      "name": "@turboschema/zod",
       "version": "0.1.0",
       "dependencies": {
         "@turboschema/codegen": "workspace:*",
@@ -248,7 +248,11 @@
 
     "@turboschema/transform": ["@turboschema/transform@workspace:packages/transform"],
 
+    "@turboschema/valibot": ["@turboschema/valibot@workspace:packages/valibot"],
+
     "@turboschema/vite": ["@turboschema/vite@workspace:packages/vite"],
+
+    "@turboschema/zod": ["@turboschema/zod@workspace:packages/zod"],
 
     "@types/bun": ["@types/bun@1.4.5", "", { "dependencies": { "bun-types": "1.4.5" } }, "sha512-DpgwNI9z0L1S0gtb45QLCWgwCUcMLnsHYMJHQvpNj7erGiCGBvpggltAIeARrtobNMKMuy0UP7i56tKKgwFs/Q=="],
 
@@ -326,8 +330,6 @@
 
     "valibot": ["valibot@1.6.0", "", { "peerDependencies": { "typescript": ">=5" }, "optionalPeers": ["typescript"] }, "sha512-r8Cpu38zehdfONp8KbtWDDAFR3S3sklmSm0hAn61yC5WUKJvMr4LTds+c3kQqkjw4bKliHlo29doqZk0mbiTXQ=="],
 
-    "valibot-opt": ["valibot-opt@workspace:packages/valibot-opt"],
-
     "vite": ["vite@8.4.2", "", { "dependencies": { "lightningcss": "^1.33.0", "picomatch": "^4.0.7", "postcss": "^8.5.34", "rolldown": "~1.4.0", "tinyglobby": "^0.2.17" }, "optionalDependencies": { "fsevents": "~2.3.3", "napi-windows-process-start-time": "^0.1.0" }, "peerDependencies": { "@types/node": "^20.19.0 || >=22.12.0", "@vitejs/devtools": "^0.7.1 || ^0.8.0 || ^0.9.0", "esbuild": "^0.27.0 || ^0.28.0", "jiti": ">=1.21.0", "less": "^4.0.0", "sass": "^1.70.0", "sass-embedded": "^1.70.0", "stylus": ">=0.54.8", "sugarss": "^5.0.0", "terser": "^5.16.0", "tsx": "^4.8.1", "yaml": "^2.4.2" }, "optionalPeers": ["@types/node", "@vitejs/devtools", "esbuild", "jiti", "less", "sass", "sass-embedded", "stylus", "sugarss", "terser", "tsx", "yaml"], "bin": { "vite": "bin/vite.js" } }, "sha512-d4dCHvfwICKgIMhjM/z7jeDck0b8i/Wx+gXXKNPeJ/kWiwssd8b0euHVSV1AXPJfnT/WcTIaxsueWBemexUpzw=="],
 
     "webpack-virtual-modules": ["webpack-virtual-modules@0.6.2", "", {}, "sha512-66/V2i5hQanC51vBQKPH4aI8NMAcBW59FVBs+rC7eGHupMyfn34q7rZIE+ETlJ+XTevqfUhVVBgSUNSW2flEUQ=="],
@@ -335,7 +337,5 @@
     "zod": ["zod@4.6.7", "", {}, "sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg=="],
 
     "zod-aot": ["zod-aot@0.21.9", "", { "dependencies": { "acorn": "^8.19.0", "get-tsconfig": "^4.14.3", "jiti": "^2.7.0", "picomatch": "^4.0.7", "unplugin": "^3.7.0" }, "peerDependencies": { "zod": "^4.0.0" }, "bin": { "zod-aot": "./dist/cli/index.js" } }, "sha512-GNMInkG23EnKWut5HhaMI3YVGmDiLBNnpRdtPcKDtUcrGgKZ4ppgJ4HmXLy/5/AwCnGVZJZXM7v9+7KkoEEhcQ=="],
-
-    "zod-opt": ["zod-opt@workspace:packages/zod-opt"],
   }
 }

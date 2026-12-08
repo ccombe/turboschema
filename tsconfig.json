@@ -65,23 +65,23 @@
       "turboschema/valibot": [
         "./packages/turboschema/src/valibot.ts"
       ],
-      "zod-opt": [
-        "./packages/zod-opt/src/index.ts"
+      "@turboschema/zod": [
+        "./packages/zod/src/index.ts"
       ],
-      "zod-opt/runtime": [
-        "./packages/zod-opt/src/runtime.ts"
+      "@turboschema/zod/runtime": [
+        "./packages/zod/src/runtime.ts"
       ],
-      "zod-opt/extractor": [
-        "./packages/zod-opt/src/extract.ts"
+      "@turboschema/zod/extractor": [
+        "./packages/zod/src/extract.ts"
       ],
-      "valibot-opt": [
-        "./packages/valibot-opt/src/index.ts"
+      "@turboschema/valibot": [
+        "./packages/valibot/src/index.ts"
       ],
-      "valibot-opt/runtime": [
-        "./packages/valibot-opt/src/runtime.ts"
+      "@turboschema/valibot/runtime": [
+        "./packages/valibot/src/runtime.ts"
       ],
-      "valibot-opt/extractor": [
-        "./packages/valibot-opt/src/extract.ts"
+      "@turboschema/valibot/extractor": [
+        "./packages/valibot/src/extract.ts"
       ]
     }
   },

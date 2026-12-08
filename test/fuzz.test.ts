@@ -89,7 +89,7 @@ async function bundleAndLoadTransformed(
     nodePaths: [NODE_MODULES_DIR],
     write: false,
     alias: {
-      "zod-opt/runtime": RUNTIME_ENTRY,
+      "@turboschema/zod/runtime": RUNTIME_ENTRY,
     },
     plugins: [
       {
@@ -374,12 +374,12 @@ export function makeEnvelope(kind: string) {
 
       // 1. No-op cases: type-only imports & comments/strings containing compile(
       const noOpSources = [
-        `import type { CompiledParser } from "zod-opt";
+        `import type { CompiledParser } from "@turboschema/zod";
 // compile(z.string())
 const note = "import { compile } from 'zod-opt'; compile(x)";
 export type P = CompiledParser<string>;
 `,
-        `import { compile } from "zod-opt";
+        `import { compile } from "@turboschema/zod";
 export function shadowed(compile: (s: string) => string) {
   return compile("not-a-schema");
 }
@@ -394,11 +394,11 @@ export function shadowed(compile: (s: string) => string) {
       const complexTs = `#!/usr/bin/env bun
 import { DurableObject } from "cloudflare:workers";
 import { z } from "zod";
-import { compile as c, compileJson as cj, compileStringify as cs } from "zod-opt";
-import * as zo from "zod-opt";
+import { compile as c, compileJson as cj, compileStringify as cs } from "@turboschema/zod";
+import * as zo from "@turboschema/zod";
 import { SharedSchemas, makeEnvelope } from "./shared.ts";
 
-// Comment mentioning compile(fake) and "zod-opt"
+// Comment mentioning compile(fake) and "@turboschema/zod"
 const __turboschema_0 = "existing collision";
 const { User, Tag } = SharedSchemas;
 const InlineHelper = () => z.object({ a: z.string().trim() });
@@ -521,22 +521,22 @@ export class TestDO extends DurableObject {
         if (cfg.includeShebang) lines.push("#!/usr/bin/env bun");
         if (cfg.includeCloudflare) lines.push(`import { DurableObject } from "cloudflare:workers";`);
         lines.push(`import { z } from "zod";`);
-        if (cfg.includeTypeOnly) lines.push(`import type { CompiledParser } from "zod-opt";`);
+        if (cfg.includeTypeOnly) lines.push(`import type { CompiledParser } from "@turboschema/zod";`);
 
         let callExpr: string;
         if (cfg.importStyle === "named") {
-          lines.push(`import { ${cfg.target} } from "zod-opt";`);
+          lines.push(`import { ${cfg.target} } from "@turboschema/zod";`);
           callExpr = cfg.target;
         } else if (cfg.importStyle === "alias") {
-          lines.push(`import { ${cfg.target} as myMacro } from "zod-opt";`);
+          lines.push(`import { ${cfg.target} as myMacro } from "@turboschema/zod";`);
           callExpr = "myMacro";
         } else {
-          lines.push(`import * as zo from "zod-opt";`);
+          lines.push(`import * as zo from "@turboschema/zod";`);
           callExpr = `zo.${cfg.target}`;
         }
 
         if (cfg.includeFakeComment) {
-          lines.push(`// compile(notReal) "zod-opt"`);
+          lines.push(`// compile(notReal) "@turboschema/zod"`);
           lines.push(`const fake = "compile(z.never())";`);
         }
 

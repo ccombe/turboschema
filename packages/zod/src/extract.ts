@@ -853,15 +853,15 @@ export function compileSchemaToCode(
   const ir = extractZodIR(schema);
   return compileIRToCode(ir, {
     target: options.target,
-    runtimeSpecifier: options.runtimeSpecifier ?? "zod-opt/runtime",
+    runtimeSpecifier: options.runtimeSpecifier ?? "@turboschema/zod/runtime",
   });
 }
 
 export const compileZodToCode = compileSchemaToCode;
 
 export const zodFrontend = {
-  name: "zod-opt",
-  packageNames: ["zod-opt", "turboschema/zod"],
+  name: "@turboschema/zod",
+  packageNames: ["@turboschema/zod", "turboschema/zod"],
   schemaImportSpecifiers: [
     "zod",
     "zod/v4",
@@ -870,7 +870,7 @@ export const zodFrontend = {
     "zod/v4/mini",
     "zod/v4/classic",
   ],
-  defaultRuntimeSpecifier: "zod-opt/runtime",
+  defaultRuntimeSpecifier: "@turboschema/zod/runtime",
   match: isZodSchema,
   extract: extractZodIR,
 } as const;

@@ -20,7 +20,7 @@ import { turboschemaEsbuild as zodOptEsbuild } from "@turboschema/esbuild";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
 const RUNTIME_ENTRY = resolve(REPO_ROOT, "packages/runtime/src/index.ts");
-const PACKAGE_ENTRY = resolve(REPO_ROOT, "packages/zod-opt/src/index.ts");
+const PACKAGE_ENTRY = resolve(REPO_ROOT, "packages/zod/src/index.ts");
 
 const SCHEMA_SRC = `
 import { z } from "zod";
@@ -165,7 +165,7 @@ export const serialize = (x: unknown) => JSON.stringify(x);
 
     const zodOptSrc = `
 ${localSchema}
-import { compile, compileStringify } from "zod-opt";
+import { compile, compileStringify } from "@turboschema/zod";
 const parseMsg = compile(ClientMessage);
 const stringifyMsg = compileStringify(ClientMessage);
 export const handleParse = (x: unknown) => parseMsg.parse(x);
@@ -181,10 +181,10 @@ export const serialize = (x: Parameters<typeof stringifyMsg>[0]) => stringifyMsg
       buildVariant(dir, "zod-aot-min", "zod-aot (compat:false)", zodAotSrc, {
         plugins: [zodAotEsbuild({ zodCompat: false })],
       }),
-      buildVariant(dir, "zod-opt", "zod-opt (AOT)", zodOptSrc, {
+      buildVariant(dir, "@turboschema/zod", "zod-opt (AOT)", zodOptSrc, {
         alias: {
-          "zod-opt": PACKAGE_ENTRY,
-          "zod-opt/runtime": RUNTIME_ENTRY,
+          "@turboschema/zod": PACKAGE_ENTRY,
+          "@turboschema/zod/runtime": RUNTIME_ENTRY,
         },
         plugins: [zodOptEsbuild({ runtimeSpecifier: RUNTIME_ENTRY })],
       }),

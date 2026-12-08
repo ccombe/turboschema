@@ -25,7 +25,7 @@ import { turboschemaEsbuild as zodOptEsbuild } from "@turboschema/esbuild";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
 const RUNTIME_ENTRY = resolve(REPO_ROOT, "packages/runtime/src/index.ts");
-const PACKAGE_ENTRY = resolve(REPO_ROOT, "packages/zod-opt/src/index.ts");
+const PACKAGE_ENTRY = resolve(REPO_ROOT, "packages/zod/src/index.ts");
 
 const WORKERD_BIN_RAW = process.env.WORKERD_BIN ?? "workerd";
 const ISOLATE_REPLICAS = 16;
@@ -554,7 +554,7 @@ ${WORKER_HARNESS}`,
         id: "zodOpt",
         label: "zod-opt (AOT)",
         src: `${ZOD_SCHEMA_BODY}
-import { compile, compileStringify } from "zod-opt";
+import { compile, compileStringify } from "@turboschema/zod";
 const parseMsg = compile(ClientMessage);
 const stringifyMsg = compileStringify(ClientMessage);
 const handleParse = (x: unknown) => parseMsg.parse(x);
@@ -563,8 +563,8 @@ const handleStringify = (x: Parameters<typeof stringifyMsg>[0]) => stringifyMsg(
 ${WORKER_HARNESS}`,
         extra: {
           alias: {
-            "zod-opt": PACKAGE_ENTRY,
-            "zod-opt/runtime": RUNTIME_ENTRY,
+            "@turboschema/zod": PACKAGE_ENTRY,
+            "@turboschema/zod/runtime": RUNTIME_ENTRY,
           },
           plugins: [zodOptEsbuild({ runtimeSpecifier: RUNTIME_ENTRY })],
         },

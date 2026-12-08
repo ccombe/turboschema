@@ -3,7 +3,7 @@
  *
  * Strategy:
  *  1. Parse source file with TypeScript's parser to find compile / compileJson /
- *     compileStringify calls imported from "zod-opt" (or configured packageName),
+ *     compileStringify calls imported from "@turboschema/zod" (or configured packageName),
  *     respecting lexical shadowing.
  *  2. For each call site, compute the minimal transitive AST dependency slice needed
  *     to evaluate the schema argument — so files importing `cloudflare:workers` or
@@ -79,11 +79,11 @@ const BUILTIN_FRONTEND_LOADERS: ReadonlyArray<{
 }> = [
   {
     id: "zod",
-    packageNames: ["zod-opt", "turboschema/zod"],
+    packageNames: ["@turboschema/zod", "turboschema/zod"],
     autoTriggers: ["zod", ".parse(", ".safeParse("],
     async load() {
       try {
-        const mod = await import("zod-opt/extractor");
+        const mod = await import("@turboschema/zod/extractor");
         return mod.zodFrontend;
       } catch {
         return null;
@@ -92,11 +92,11 @@ const BUILTIN_FRONTEND_LOADERS: ReadonlyArray<{
   },
   {
     id: "valibot",
-    packageNames: ["valibot-opt", "turboschema/valibot"],
+    packageNames: ["@turboschema/valibot", "turboschema/valibot"],
     autoTriggers: ["valibot"],
     async load() {
       try {
-        const mod = await import("valibot-opt/extractor");
+        const mod = await import("@turboschema/valibot/extractor");
         return mod.valibotFrontend;
       } catch {
         return null;

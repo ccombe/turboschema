@@ -51,7 +51,7 @@
     "@turboschema/runtime": "workspace:*",
     "@turboschema/transform": "workspace:*",
     "@turboschema/vite": "workspace:*",
-    "valibot-opt": "workspace:*",
-    "zod-opt": "workspace:*"
+    "@turboschema/valibot": "workspace:*",
+    "@turboschema/zod": "workspace:*"
   }
 }

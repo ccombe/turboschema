@@ -9,7 +9,7 @@
 import type { CompiledIR, ConstExprIR, IRNode, NodeId } from "@turboschema/ir";
 
 export interface EmitStringifyOptions {
-  /** Import specifier for zod-opt runtime helpers (default: "zod-opt/runtime"). */
+  /** Import specifier for zod-opt runtime helpers (default: "@turboschema/zod/runtime"). */
   readonly runtimeSpecifier?: string;
 }
 
@@ -195,9 +195,13 @@ function emitInlineExpr(
   id: NodeId,
   expr: string,
   usedStr: () => void,
+  markCalled: (targetId: NodeId) => void,
 ): string {
   const n = nodes[id];
-  if (!n) return `s_${id}(${expr})`;
+  if (!n) {
+    markCalled(id);
+    return `s_${id}(${expr})`;
+  }
   switch (n.kind) {
     case "string":
       usedStr();
@@ -215,6 +219,7 @@ function emitInlineExpr(
           return jsString(JSON.stringify(v));
         }
       }
+      markCalled(id);
       return `s_${id}(${expr})`;
     }
     case "enum": {
@@ -229,9 +234,11 @@ function emitInlineExpr(
       if (n.values.length > 0 && n.values.every((v) => typeof v === "number")) {
         return `(Number.isFinite(${expr}) ? "" + ${expr} : "null")`;
       }
+      markCalled(id);
       return `s_${id}(${expr})`;
     }
     default:
+      markCalled(id);
       return `s_${id}(${expr})`;
   }
 }
@@ -241,8 +248,9 @@ function emitArrayElementExpr(
   id: NodeId,
   expr: string,
   usedStr: () => void,
+  markCalled: (targetId: NodeId) => void,
 ): string {
-  const raw = emitInlineExpr(nodes, id, expr, usedStr);
+  const raw = emitInlineExpr(nodes, id, expr, usedStr, markCalled);
   if (canOmitInObject(nodes, id)) {
     return `((_e) => _e === undefined ? "null" : _e)(${raw})`;
   }
@@ -250,15 +258,27 @@ function emitArrayElementExpr(
 }
 
 export function emitStringifierModule(ir: CompiledIR, options: EmitStringifyOptions = {}): string {
-  const runtimeSpecifier = options.runtimeSpecifier ?? "zod-opt/runtime";
+  const runtimeSpecifier = options.runtimeSpecifier ?? "@turboschema/runtime";
   let usesStr = false;
   const markStr = () => {
     usesStr = true;
   };
 
-  const fns: string[] = [];
+  const emitted = new Map<NodeId, string>();
+  const queued = new Set<NodeId>([ir.rootId]);
+  const worklist: NodeId[] = [ir.rootId];
+  const markCalled = (targetId: NodeId) => {
+    if (!queued.has(targetId)) {
+      queued.add(targetId);
+      worklist.push(targetId);
+    }
+  };
 
-  for (const [id, node] of ir.nodes.entries()) {
+  while (worklist.length > 0) {
+    const id = worklist.pop();
+    if (id === undefined || emitted.has(id)) continue;
+    const node = ir.nodes[id];
+    if (!node) continue;
     const lines: string[] = [`function s_${id}(v) {`];
 
     switch (node.kind) {
@@ -283,26 +303,26 @@ export function emitStringifierModule(ir: CompiledIR, options: EmitStringifyOpti
         lines.push(`  return JSON.stringify(v);`);
         break;
       case "optional":
-        lines.push(`  return v === undefined ? undefined : ${emitInlineExpr(ir.nodes, node.inner, "v", markStr)};`);
+        lines.push(`  return v === undefined ? undefined : ${emitInlineExpr(ir.nodes, node.inner, "v", markStr, markCalled)};`);
         break;
       case "nullable":
-        lines.push(`  return v === null ? "null" : ${emitInlineExpr(ir.nodes, node.inner, "v", markStr)};`);
+        lines.push(`  return v === null ? "null" : ${emitInlineExpr(ir.nodes, node.inner, "v", markStr, markCalled)};`);
         break;
       case "nonoptional":
       case "readonly":
       case "prefault":
-        lines.push(`  return ${emitInlineExpr(ir.nodes, node.inner, "v", markStr)};`);
+        lines.push(`  return ${emitInlineExpr(ir.nodes, node.inner, "v", markStr, markCalled)};`);
         break;
       case "default":
       case "catch":
         if (isConstCompatibleWithNode(ir.nodes, node.value, node.inner)) {
-          lines.push(`  return ${emitInlineExpr(ir.nodes, node.inner, "v", markStr)};`);
+          lines.push(`  return ${emitInlineExpr(ir.nodes, node.inner, "v", markStr, markCalled)};`);
         } else {
           lines.push(`  return JSON.stringify(v);`);
         }
         break;
       case "pipe":
-        lines.push(`  return ${emitInlineExpr(ir.nodes, node.out, "v", markStr)};`);
+        lines.push(`  return ${emitInlineExpr(ir.nodes, node.out, "v", markStr, markCalled)};`);
         break;
       case "object": {
         if (node.mode.kind === "loose" || node.mode.kind === "catchall") {
@@ -314,44 +334,71 @@ export function emitStringifierModule(ir: CompiledIR, options: EmitStringifyOpti
           lines.push(`  return "{}";`);
           break;
         }
-        const allRequiredSafe = activeProps.every(
-          (p) => !canOmitInObject(ir.nodes, p.schema) && !PROTO_KEYS.has(p.key),
-        );
+        const isSafeReq = (p: (typeof activeProps)[number]): boolean =>
+          !canOmitInObject(ir.nodes, p.schema) && !PROTO_KEYS.has(p.key);
+        const allRequiredSafe = activeProps.every(isSafeReq);
         if (allRequiredSafe) {
-          const parts = activeProps.map((p) => {
-            const keyPrefix = JSON.stringify(p.key) + ":";
-            const valExpr = emitInlineExpr(ir.nodes, p.schema, jsPropAccess("v", p.key), markStr);
-            return `${jsString(keyPrefix)} + ${valExpr}`;
-          });
-          lines.push(`  return "{" + ${parts.join(` + "," + `)} + "}";`);
+          const exprs: string[] = [];
+          for (let i = 0; i < activeProps.length; i++) {
+            const p = activeProps[i];
+            if (!p) continue;
+            const prefix = (i === 0 ? "{" : ",") + JSON.stringify(p.key) + ":";
+            const valExpr = emitInlineExpr(ir.nodes, p.schema, jsPropAccess("v", p.key), markStr, markCalled);
+            exprs.push(`${jsString(prefix)} + ${valExpr}`);
+          }
+          lines.push(`  return ${exprs.join(" + ")} + "}";`);
         } else {
-          lines.push(`  let _s = "{";`);
-          lines.push(`  let _sep = "";`);
-          for (const p of activeProps) {
+          // Fold any leading required non-proto properties into a single initial expression
+          let leading = 0;
+          while (leading < activeProps.length) {
+            const p = activeProps[leading];
+            if (!p || !isSafeReq(p)) break;
+            leading++;
+          }
+          const hasLeading = leading > 0;
+          if (hasLeading) {
+            const initParts: string[] = [];
+            for (let i = 0; i < leading; i++) {
+              const p = activeProps[i];
+              if (!p) continue;
+              const prefix = (i === 0 ? "{" : ",") + JSON.stringify(p.key) + ":";
+              const valExpr = emitInlineExpr(ir.nodes, p.schema, jsPropAccess("v", p.key), markStr, markCalled);
+              initParts.push(`${jsString(prefix)} + ${valExpr}`);
+            }
+            lines.push(`  let _s = ${initParts.join(" + ")};`);
+          } else {
+            lines.push(`  let _s = "{";`);
+            lines.push(`  let _sep = "";`);
+          }
+          for (let i = leading; i < activeProps.length; i++) {
+            const p = activeProps[i];
+            if (!p) continue;
             const keyLit = jsString(p.key);
             const access = jsPropAccess("v", p.key);
-            const keyPrefix = jsString(JSON.stringify(p.key) + ":");
+            const keyPrefix = jsString((hasLeading ? "," : "") + JSON.stringify(p.key) + ":");
+            const sepExpr = hasLeading ? "" : "_sep + ";
+            const setSep = hasLeading ? "" : ' _sep = ",";';
             const maybeOmit = canOmitInObject(ir.nodes, p.schema);
             const isProto = PROTO_KEYS.has(p.key);
             if (maybeOmit || isProto) {
               const innerNode = ir.nodes[p.schema];
               const targetId = innerNode?.kind === "optional" ? innerNode.inner : p.schema;
-              const valExpr = emitInlineExpr(ir.nodes, targetId, "_fv", markStr);
+              const valExpr = emitInlineExpr(ir.nodes, targetId, "_fv", markStr, markCalled);
               const read = isProto ? `Object.hasOwn(v, ${keyLit}) ? ${access} : undefined` : access;
               lines.push(`  {`);
               lines.push(`    const _fv = ${read};`);
               lines.push(`    if (_fv !== undefined && typeof _fv !== "function" && typeof _fv !== "symbol") {`);
               if (canOmitInObject(ir.nodes, targetId)) {
                 lines.push(`      const _js = ${valExpr};`);
-                lines.push(`      if (_js !== undefined) { _s += _sep + ${keyPrefix} + _js; _sep = ","; }`);
+                lines.push(`      if (_js !== undefined) { _s += ${sepExpr}${keyPrefix} + _js;${setSep} }`);
               } else {
-                lines.push(`      _s += _sep + ${keyPrefix} + ${valExpr}; _sep = ",";`);
+                lines.push(`      _s += ${sepExpr}${keyPrefix} + ${valExpr};${setSep}`);
               }
               lines.push(`    }`);
               lines.push(`  }`);
             } else {
-              const valExpr = emitInlineExpr(ir.nodes, p.schema, access, markStr);
-              lines.push(`  _s += _sep + ${keyPrefix} + ${valExpr}; _sep = ",";`);
+              const valExpr = emitInlineExpr(ir.nodes, p.schema, access, markStr, markCalled);
+              lines.push(`  _s += ${sepExpr}${keyPrefix} + ${valExpr};${setSep}`);
             }
           }
           lines.push(`  return _s + "}";`);
@@ -359,8 +406,8 @@ export function emitStringifierModule(ir: CompiledIR, options: EmitStringifyOpti
         break;
       }
       case "array": {
-        const firstExpr = emitArrayElementExpr(ir.nodes, node.element, "v[0]", markStr);
-        const elExpr = emitArrayElementExpr(ir.nodes, node.element, "v[_i]", markStr);
+        const firstExpr = emitArrayElementExpr(ir.nodes, node.element, "v[0]", markStr, markCalled);
+        const elExpr = emitArrayElementExpr(ir.nodes, node.element, "v[_i]", markStr, markCalled);
         lines.push(`  const _len = v.length;`);
         lines.push(`  if (_len === 0) return "[]";`);
         lines.push(`  let _s = "[" + ${firstExpr};`);
@@ -376,7 +423,7 @@ export function emitStringifierModule(ir: CompiledIR, options: EmitStringifyOpti
         const canShorten = node.items.some((itemId) => ir.optin[itemId] !== undefined);
         if (node.rest === null && !canShorten) {
           const parts = node.items.map((itemId, i) =>
-            emitArrayElementExpr(ir.nodes, itemId, `v[${i}]`, markStr),
+            emitArrayElementExpr(ir.nodes, itemId, `v[${i}]`, markStr, markCalled),
           );
           lines.push(`  return "[" + ${parts.join(` + "," + `)} + "]";`);
         } else {
@@ -386,7 +433,7 @@ export function emitStringifierModule(ir: CompiledIR, options: EmitStringifyOpti
       }
       case "record": {
         markStr();
-        const valExpr = emitInlineExpr(ir.nodes, node.value, "_rv", markStr);
+        const valExpr = emitInlineExpr(ir.nodes, node.value, "_rv", markStr, markCalled);
         const mayOmitVal = canOmitInObject(ir.nodes, node.value);
         lines.push(`  let _s = "{";`);
         lines.push(`  let _sep = "";`);
@@ -412,6 +459,7 @@ export function emitStringifierModule(ir: CompiledIR, options: EmitStringifyOpti
           lines.push(`  if (typeof v !== "object" || v === null) return JSON.stringify(v);`);
           lines.push(`  switch (${jsPropAccess("v", disc.key)}) {`);
           for (const c of disc.cases) {
+            markCalled(c.target);
             const lit =
               c.value === null
                 ? "null"
@@ -433,7 +481,13 @@ export function emitStringifierModule(ir: CompiledIR, options: EmitStringifyOpti
     }
 
     lines.push(`}`);
-    fns.push(lines.join("\n"));
+    emitted.set(id, lines.join("\n"));
+  }
+
+  const fns: string[] = [];
+  for (let id = 0; id < ir.nodes.length; id++) {
+    const fn = emitted.get(id);
+    if (fn !== undefined) fns.push(fn);
   }
 
   const parts: string[] = [];

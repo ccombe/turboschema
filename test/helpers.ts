@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { $ZodType, output as ZodOutput } from "zod/v4/core";
-import { compileSchemaToCode } from "zod-opt/extractor";
+import { compileSchemaToCode } from "@turboschema/zod/extractor";
 import type { CompiledJsonParser, CompiledParser } from "@turboschema/runtime";
 
 const RUNTIME_URL = pathToFileURL(resolve(import.meta.dir, "../packages/runtime/src/index.ts")).href;

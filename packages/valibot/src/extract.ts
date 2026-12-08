@@ -69,7 +69,7 @@ export function isValibotSchema(val: unknown): boolean {
 }
 
 function fail(path: string, message: string): never {
-  throw new TurboSchemaCompileError(path, message, "valibot-opt");
+  throw new TurboSchemaCompileError(path, message, "@turboschema/valibot");
 }
 
 function isPrimitiveLiteral(v: unknown): v is PrimitiveLiteral {
@@ -854,15 +854,15 @@ export function compileValibotToCode(
   const ir = extractValibotIR(schema);
   return compileIRToCode(ir, {
     target: options.target,
-    runtimeSpecifier: options.runtimeSpecifier ?? "valibot-opt/runtime",
+    runtimeSpecifier: options.runtimeSpecifier ?? "@turboschema/valibot/runtime",
   });
 }
 
 export const valibotFrontend = {
-  name: "valibot-opt",
-  packageNames: ["valibot-opt", "turboschema/valibot"],
+  name: "@turboschema/valibot",
+  packageNames: ["@turboschema/valibot", "turboschema/valibot"],
   schemaImportSpecifiers: ["valibot"],
-  defaultRuntimeSpecifier: "valibot-opt/runtime",
+  defaultRuntimeSpecifier: "@turboschema/valibot/runtime",
   match: isValibotSchema,
   extract: extractValibotIR,
 } as const;

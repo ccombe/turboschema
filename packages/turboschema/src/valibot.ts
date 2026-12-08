@@ -9,4 +9,4 @@ export {
   type ParseErr,
   type ParseOk,
   type ParseResult,
-} from "valibot-opt";
+} from "@turboschema/valibot";

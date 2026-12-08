@@ -23,13 +23,13 @@ import { turboschemaEsbuild } from "@turboschema/esbuild";
 import { TurboSchemaCompileError } from "@turboschema/ir";
 import type { CompiledJsonParser, CompiledParser } from "@turboschema/runtime";
 import { turboschema } from "@turboschema/vite";
-import { compile, compileJson, compileStringify, TurboSchemaError } from "valibot-opt";
-import { compileValibotToCode } from "valibot-opt/extractor";
+import { compile, compileJson, compileStringify, TurboSchemaError } from "@turboschema/valibot";
+import { compileValibotToCode } from "@turboschema/valibot/extractor";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
 const RUNTIME_ENTRY = resolve(REPO_ROOT, "packages/runtime/src/index.ts");
 const RUNTIME_URL = pathToFileURL(RUNTIME_ENTRY).href;
-const VALIBOT_OPT_ENTRY = resolve(REPO_ROOT, "packages/valibot-opt/src/index.ts");
+const VALIBOT_OPT_ENTRY = resolve(REPO_ROOT, "packages/valibot/src/index.ts");
 
 let seq = 0;
 
@@ -341,7 +341,7 @@ describe("valibot-opt compiler — Valibot v1 parity & semantics", () => {
         `
 import { DurableObject } from "cloudflare:workers";
 import * as v from "valibot";
-import { compile, compileStringify } from "valibot-opt";
+import { compile, compileStringify } from "@turboschema/valibot";
 
 const UnusedHelper = v.object({ unused: v.string() });
 
@@ -372,8 +372,8 @@ export class ChatDO extends DurableObject {
         external: ["cloudflare:workers"],
         write: false,
         alias: {
-          "valibot-opt": VALIBOT_OPT_ENTRY,
-          "valibot-opt/runtime": RUNTIME_ENTRY,
+          "@turboschema/valibot": VALIBOT_OPT_ENTRY,
+          "@turboschema/valibot/runtime": RUNTIME_ENTRY,
           "@turboschema/runtime": RUNTIME_ENTRY,
         },
         plugins: [turboschemaEsbuild({ runtimeSpecifier: RUNTIME_ENTRY })],
@@ -410,8 +410,8 @@ export class ChatDO extends DurableObject {
         logLevel: "silent",
         resolve: {
           alias: {
-            "valibot-opt": VALIBOT_OPT_ENTRY,
-            "valibot-opt/runtime": RUNTIME_ENTRY,
+            "@turboschema/valibot": VALIBOT_OPT_ENTRY,
+            "@turboschema/valibot/runtime": RUNTIME_ENTRY,
             "@turboschema/runtime": RUNTIME_ENTRY,
           },
         },
