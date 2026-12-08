@@ -8,8 +8,8 @@
 
 | Schema library | Bundle (gz) | Cold isolate heap | Cold start | Parse throughput |
 | --- | ---: | ---: | ---: | ---: |
-| **Zod v4** + turboschema | **51× smaller** (92 → 1.8 KB) | **137× less** (1.8 MB → 13 KB) | **29.5 → 0.4 ms** | **29× faster** |
-| **Valibot 1.6** + turboschema | **1.6× smaller** (2.8 → 1.8 KB) | **7× less** (89 → 13 KB) | **<0.5 ms** | **25× faster** |
+| **Zod v4** + turboschema | **40× smaller**<br>(92.4 → 2.3 KB) | **104× less**<br>(1,787 → 17 KB) | **<1 ms**<br>(down from ~29 ms) | **32× faster**<br>(474 → 15 ns) |
+| **Valibot 1.6** + turboschema | **1.2× smaller**<br>(2.8 → 2.3 KB) | **5× less**<br>(89 → 17 KB) | **<1 ms** | **27× faster**<br>(402 → 15 ns) |
 
 ## 1-line setup
 
@@ -71,13 +71,13 @@ function parse(v) {
 
 Measured in native Cloudflare `workerd` on a 3-variant WebSocket union (`bun run bench:workerd`):
 
-| Target | Bundle (gz) | Cold heap Δ | Startup Δ | `safeParse` (ok / err) | `stringify` |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| **Zod v4 + turboschema** | **1.8 KB** | **+13 KB** | **+0.4 ms** | **29 / 115 ns** | **26 ns** |
-| Valibot 1.6 | 2.8 KB | +89 KB | ~0 ms | 724 / 1,493 ns | 229 ns |
-| Zod v4 | 92.4 KB | +1,786 KB | +29.5 ms | 832 / 2,164 ns | 133 ns |
-| Zod `z.compile` | 92.4 KB | +2,089 KB | +28.1 ms | 34 / 1,942 ns | 114 ns |
-| `zod-aot` | 94.7 KB | +1,802 KB | +21.7 ms | 28 / 9,960 ns | 120 ns |
+| Target | Bundle (gz) | Cold heap Δ | `safeParse` (ok / err) | `stringify` (`cursor`) |
+| --- | ---: | ---: | ---: | ---: |
+| **Zod v4 + turboschema** | **2.3 KB** | **+17 KB** | **15 / 12 ns** | **34 ns** |
+| Valibot 1.6 | 2.8 KB | +89 KB | 402 / 519 ns | 71 ns |
+| Zod v4 | 92.4 KB | +1,787 KB | 474 / 1,379 ns | 70 ns |
+| Zod `z.compile` | 92.4 KB | +2,089 KB | 16 / 1,084 ns | 69 ns |
+| `zod-aot` | 94.7 KB | +1,802 KB | 17 / 5,582 ns | 72 ns |
 
 <sub>Heap deltas via V8 CDP <code>Runtime.getHeapUsage</code> vs empty Worker; startup via 16-isolate median cold boot.</sub>
 
