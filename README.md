@@ -13,10 +13,14 @@
 
 ## 1-line setup
 
+```bash
+bun add -D turboschema
+```
+
 ```ts
-// vite.config.ts — also available for esbuild, Bun.build, Rollup, and CLI
+// vite.config.ts — also works via turboschema/esbuild, turboschema/bun, turboschema/rollup
 import { defineConfig } from "vite";
-import { turboschema } from "@turboschema/vite";
+import { turboschema } from "turboschema/vite";
 
 export default defineConfig({
   plugins: [turboschema()],
@@ -83,7 +87,7 @@ If you also want AOT `JSON.parse + validate` or specialized `JSON.stringify` (~5
 
 ```ts
 import * as z from "zod";
-import { compileJson, compileStringify } from "zod-opt"; // or "valibot-opt"
+import { compileJson, compileStringify } from "turboschema/zod"; // or "turboschema/valibot"
 
 const Event = z.strictObject({ id: z.uuid(), count: z.int32().min(0) });
 
@@ -102,6 +106,7 @@ export const stringifyEvent = compileStringify(Event);
 
 | Package | Role |
 | --- | --- |
+| `turboschema` | All-in-one install (`turboschema/{vite,esbuild,bun,rollup,runtime,zod,valibot}` + CLI) |
 | `@turboschema/vite` | Vite plugin (`apply: "build"` by default) |
 | `@turboschema/esbuild` | esbuild plugin |
 | `@turboschema/bun` | `Bun.build` plugin |

@@ -79,7 +79,7 @@ const BUILTIN_FRONTEND_LOADERS: ReadonlyArray<{
 }> = [
   {
     id: "zod",
-    packageNames: ["zod-opt"],
+    packageNames: ["zod-opt", "turboschema/zod"],
     autoTriggers: ["zod", ".parse(", ".safeParse("],
     async load() {
       try {
@@ -92,7 +92,7 @@ const BUILTIN_FRONTEND_LOADERS: ReadonlyArray<{
   },
   {
     id: "valibot",
-    packageNames: ["valibot-opt"],
+    packageNames: ["valibot-opt", "turboschema/valibot"],
     autoTriggers: ["valibot"],
     async load() {
       try {

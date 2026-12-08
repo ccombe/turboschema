@@ -79,6 +79,25 @@
         "typescript": ">=5.0.0",
       },
     },
+    "packages/turboschema": {
+      "name": "turboschema",
+      "version": "0.1.0",
+      "bin": {
+        "turboschema": "./src/cli.ts",
+      },
+      "dependencies": {
+        "@turboschema/bun": "workspace:*",
+        "@turboschema/cli": "workspace:*",
+        "@turboschema/esbuild": "workspace:*",
+        "@turboschema/ir": "workspace:*",
+        "@turboschema/rollup": "workspace:*",
+        "@turboschema/runtime": "workspace:*",
+        "@turboschema/transform": "workspace:*",
+        "@turboschema/vite": "workspace:*",
+        "valibot-opt": "workspace:*",
+        "zod-opt": "workspace:*",
+      },
+    },
     "packages/valibot-opt": {
       "name": "valibot-opt",
       "version": "0.1.0",
@@ -296,6 +315,8 @@
     "source-map-js": ["source-map-js@1.3.0", "", {}, "sha512-pdUVfIWcK0kCgK831ibqkZDcL7I9zljjOu0TQFnA+fiQ6y1CYqYB7RkTOHHO45FGMg5P/Mvk/+4ToQ7gAYAL5Q=="],
 
     "tinyglobby": ["tinyglobby@0.2.17", "", { "dependencies": { "fdir": "^6.5.0", "picomatch": "^4.0.4" } }, "sha512-wXR/dYpcqKmfWpEdZjiKJOwCNFndD0DMnrW/cYjVGttEkBfVgcLFHoNrlj47mjOVic9yyNu65alsgF4NQyTa2g=="],
+
+    "turboschema": ["turboschema@workspace:packages/turboschema"],
 
     "typescript": ["typescript@5.9.3", "", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw=="],
 

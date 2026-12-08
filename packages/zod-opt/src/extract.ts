@@ -861,7 +861,7 @@ export const compileZodToCode = compileSchemaToCode;
 
 export const zodFrontend = {
   name: "zod-opt",
-  packageNames: ["zod-opt"],
+  packageNames: ["zod-opt", "turboschema/zod"],
   schemaImportSpecifiers: [
     "zod",
     "zod/v4",

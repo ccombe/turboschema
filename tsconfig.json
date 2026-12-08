@@ -41,6 +41,30 @@
       "@turboschema/cli": [
         "./packages/cli/src/index.ts"
       ],
+      "turboschema": [
+        "./packages/turboschema/src/index.ts"
+      ],
+      "turboschema/vite": [
+        "./packages/turboschema/src/vite.ts"
+      ],
+      "turboschema/esbuild": [
+        "./packages/turboschema/src/esbuild.ts"
+      ],
+      "turboschema/bun": [
+        "./packages/turboschema/src/bun.ts"
+      ],
+      "turboschema/rollup": [
+        "./packages/turboschema/src/rollup.ts"
+      ],
+      "turboschema/runtime": [
+        "./packages/turboschema/src/runtime.ts"
+      ],
+      "turboschema/zod": [
+        "./packages/turboschema/src/zod.ts"
+      ],
+      "turboschema/valibot": [
+        "./packages/turboschema/src/valibot.ts"
+      ],
       "zod-opt": [
         "./packages/zod-opt/src/index.ts"
       ],

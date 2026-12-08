@@ -860,7 +860,7 @@ export function compileValibotToCode(
 
 export const valibotFrontend = {
   name: "valibot-opt",
-  packageNames: ["valibot-opt"],
+  packageNames: ["valibot-opt", "turboschema/valibot"],
   schemaImportSpecifiers: ["valibot"],
   defaultRuntimeSpecifier: "valibot-opt/runtime",
   match: isValibotSchema,

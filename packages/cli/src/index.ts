@@ -81,8 +81,8 @@ function parseArgs(argv: ReadonlyArray<string>): BuildCliOptions | null {
   };
 }
 
-if (import.meta.main) {
-  const parsed = parseArgs(process.argv.slice(2));
+export async function runCli(argv: ReadonlyArray<string>): Promise<void> {
+  const parsed = parseArgs(argv);
   if (!parsed) {
     process.stderr.write(
       "Usage: turboschema build <entry> --outfile <out.mjs> [--minify] [--external <pkg>]\n",
@@ -91,4 +91,8 @@ if (import.meta.main) {
   }
   const { bytes, outfile } = await runBuild(parsed);
   process.stdout.write(`[turboschema] built ${outfile} (${bytes} bytes)\n`);
+}
+
+if (import.meta.main) {
+  await runCli(process.argv.slice(2));
 }

@@ -14,6 +14,7 @@ import { turboschemaEsbuild } from "@turboschema/esbuild";
 import { TurboSchemaCompileError } from "@turboschema/ir";
 import { transformSource } from "@turboschema/transform";
 import { turboschema } from "@turboschema/vite";
+import { turboschema as umbrellaEsbuild } from "turboschema/esbuild";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
 const RUNTIME_ENTRY = resolve(REPO_ROOT, "packages/runtime/src/index.ts");
@@ -289,6 +290,67 @@ export const runShadowed = (Fast: { parse(v: string): string }, s: string) => Fa
         auto: false,
       });
       expect(disabled).toBeNull();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("all-in-one turboschema umbrella package (turboschema/esbuild + turboschema/zod)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "ts-umbrella-"));
+    try {
+      const entry = join(dir, "app.ts");
+      await writeFile(
+        entry,
+        `
+import * as z from "zod";
+import * as v from "valibot";
+import { compileStringify } from "turboschema/zod";
+
+const ZodEvent = z.strictObject({ kind: z.literal("a"), n: z.int32() });
+const ValibotEvent = v.strictObject({ kind: v.literal("b"), s: v.string() });
+
+export const parseZod = (x: unknown) => ZodEvent.safeParse(x);
+export const parseValibot = (x: unknown) => v.safeParse(ValibotEvent, x);
+export const stringifyZod = compileStringify(ZodEvent);
+`,
+        "utf8",
+      );
+
+      const esb = await esbuild.build({
+        entryPoints: [entry],
+        bundle: true,
+        format: "esm",
+        platform: "neutral",
+        mainFields: ["module", "main"],
+        write: false,
+        alias: {
+          "turboschema/runtime": RUNTIME_ENTRY,
+          "@turboschema/runtime": RUNTIME_ENTRY,
+        },
+        plugins: [umbrellaEsbuild()],
+      });
+      const code = esb.outputFiles[0]?.text ?? "";
+      expect(code).not.toContain("ZodError");
+      expect(code).not.toContain("ValiError");
+      expect(code).not.toMatch(/node_modules\/(?:zod|valibot)/);
+
+      const mod = await loadModule(code, dir, "app.mjs");
+      if (
+        typeof mod.parseZod !== "function" ||
+        typeof mod.parseValibot !== "function" ||
+        typeof mod.stringifyZod !== "function"
+      ) {
+        throw new Error("missing exports");
+      }
+      expect(mod.parseZod({ kind: "a", n: 42 })).toEqual({
+        success: true,
+        data: { kind: "a", n: 42 },
+      });
+      expect(mod.parseValibot({ kind: "b", s: "hi" })).toEqual({
+        success: true,
+        output: { kind: "b", s: "hi" },
+      });
+      expect(mod.stringifyZod({ kind: "a", n: 42 })).toBe('{"kind":"a","n":42}');
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

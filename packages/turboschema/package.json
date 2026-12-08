@@ -1,0 +1,57 @@
+{
+  "name": "turboschema",
+  "version": "0.1.0",
+  "description": "A drop-in, bundle-time optimizing parser for Zod, Valibot, and more.",
+  "type": "module",
+  "license": "MIT",
+  "sideEffects": false,
+  "bin": {
+    "turboschema": "./src/cli.ts"
+  },
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    },
+    "./vite": {
+      "types": "./src/vite.ts",
+      "default": "./src/vite.ts"
+    },
+    "./esbuild": {
+      "types": "./src/esbuild.ts",
+      "default": "./src/esbuild.ts"
+    },
+    "./bun": {
+      "types": "./src/bun.ts",
+      "default": "./src/bun.ts"
+    },
+    "./rollup": {
+      "types": "./src/rollup.ts",
+      "default": "./src/rollup.ts"
+    },
+    "./runtime": {
+      "types": "./src/runtime.ts",
+      "default": "./src/runtime.ts"
+    },
+    "./zod": {
+      "types": "./src/zod.ts",
+      "default": "./src/zod.ts"
+    },
+    "./valibot": {
+      "types": "./src/valibot.ts",
+      "default": "./src/valibot.ts"
+    }
+  },
+  "dependencies": {
+    "@turboschema/bun": "workspace:*",
+    "@turboschema/cli": "workspace:*",
+    "@turboschema/esbuild": "workspace:*",
+    "@turboschema/ir": "workspace:*",
+    "@turboschema/rollup": "workspace:*",
+    "@turboschema/runtime": "workspace:*",
+    "@turboschema/transform": "workspace:*",
+    "@turboschema/vite": "workspace:*",
+    "valibot-opt": "workspace:*",
+    "zod-opt": "workspace:*"
+  }
+}
