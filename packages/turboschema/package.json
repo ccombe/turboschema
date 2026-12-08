@@ -40,18 +40,38 @@
     "./valibot": {
       "types": "./src/valibot.ts",
       "default": "./src/valibot.ts"
+    },
+    "./arktype": {
+      "types": "./src/arktype.ts",
+      "default": "./src/arktype.ts"
+    },
+    "./effect": {
+      "types": "./src/effect.ts",
+      "default": "./src/effect.ts"
+    },
+    "./yup": {
+      "types": "./src/yup.ts",
+      "default": "./src/yup.ts"
+    },
+    "./typia": {
+      "types": "./src/typia.ts",
+      "default": "./src/typia.ts"
     }
   },
   "dependencies": {
+    "@turboschema/arktype": "workspace:*",
     "@turboschema/bun": "workspace:*",
     "@turboschema/cli": "workspace:*",
+    "@turboschema/effect": "workspace:*",
     "@turboschema/esbuild": "workspace:*",
     "@turboschema/ir": "workspace:*",
     "@turboschema/rollup": "workspace:*",
     "@turboschema/runtime": "workspace:*",
     "@turboschema/transform": "workspace:*",
-    "@turboschema/vite": "workspace:*",
+    "@turboschema/typia": "workspace:*",
     "@turboschema/valibot": "workspace:*",
+    "@turboschema/vite": "workspace:*",
+    "@turboschema/yup": "workspace:*",
     "@turboschema/zod": "workspace:*"
   }
 }

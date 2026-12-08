@@ -1,7 +1,13 @@
 export {
+  ArkTypeErrors,
+  ArkTypeOptError,
+  EffectOptError,
   TurboSchemaError,
+  TypiaOptError,
   ValibotOptError,
+  YupOptError,
   ZodOptError,
+  type ArkTypeErrorItem,
   type CompiledJsonParser,
   type CompiledParser,
   type ParseErr,

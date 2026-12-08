@@ -65,6 +65,18 @@
       "turboschema/valibot": [
         "./packages/turboschema/src/valibot.ts"
       ],
+      "turboschema/arktype": [
+        "./packages/turboschema/src/arktype.ts"
+      ],
+      "turboschema/effect": [
+        "./packages/turboschema/src/effect.ts"
+      ],
+      "turboschema/yup": [
+        "./packages/turboschema/src/yup.ts"
+      ],
+      "turboschema/typia": [
+        "./packages/turboschema/src/typia.ts"
+      ],
       "@turboschema/zod": [
         "./packages/zod/src/index.ts"
       ],
