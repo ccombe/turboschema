@@ -8,19 +8,19 @@ A drop-in, bundle-time optimizing parser for Zod, Valibot, ArkType, Effect Schem
 
 | Metric | Zod v4 | Valibot 1.6 | ArkType v3 | Effect v3 | Yup v1.7<sup>†</sup> |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Minified bundle | 65× smaller<br>(444.7 → 6.8&nbsp;KB) | 1.3× smaller<br>(8.6 → 6.7&nbsp;KB) | 52× smaller<br>(361.4 → 7.0&nbsp;KB) | 30× smaller<br>(175.9 → 5.9&nbsp;KB) | 10× smaller<br>(42.3 → 4.2&nbsp;KB) |
-| Gzipped bundle | 41× smaller<br>(92.4 → 2.2&nbsp;KB) | 1.3× smaller<br>(2.86 → 2.15&nbsp;KB) | 55× smaller<br>(121.5 → 2.2&nbsp;KB) | 31× smaller<br>(56.3 → 1.8&nbsp;KB) | 8.8× smaller<br>(13.6 → 1.56&nbsp;KB) |
+| Minified bundle | 65× smaller<br>(444.7 → 6.8&nbsp;KB) | 1.2× smaller<br>(8.6 → 7.1&nbsp;KB) | 45× smaller<br>(361.4 → 8.0&nbsp;KB) | 30× smaller<br>(175.9 → 5.9&nbsp;KB) | 8.2× smaller<br>(42.3 → 5.1&nbsp;KB) |
+| Gzipped bundle | 41× smaller<br>(92.4 → 2.24&nbsp;KB) | 1.3× smaller<br>(2.86 → 2.18&nbsp;KB) | 58× smaller<br>(121.5 → 2.10&nbsp;KB) | 31× smaller<br>(56.3 → 1.82&nbsp;KB) | 8.0× smaller<br>(13.6 → 1.70&nbsp;KB) |
 | Uses `eval` / `new Function` | no → no | no → no | yes<sup>‡</sup> → no | yes → no | no → no |
-| Cold V8 heap Δ | 108× less<br>(1,786 → 16.5&nbsp;KB) | 5.5× less<br>(88.8 → 16.1&nbsp;KB) | 92× less<br>(1,534 → 16.7&nbsp;KB) | 104× less<br>(1,462 → 14.1&nbsp;KB) | 25× less<br>(325 → 13.0&nbsp;KB) |
-| Post-50k heap Δ | 31× less<br>(1,962 → 63.3&nbsp;KB) | 24× less<br>(773 → 32.5&nbsp;KB) | >100× less<br>(2,734 → <1&nbsp;KB) | 5.6× less<br>(2,073 → 372&nbsp;KB) | 5.8× less<br>(3,702 → 642&nbsp;KB) |
-| OS RSS Δ / isolate | 558× less<br>(6,698 → 12&nbsp;KB) | 1.8× less<br>(107 → 61&nbsp;KB) | 561× less<br>(4,488 → 8&nbsp;KB) | 576× less<br>(4,605 → 8&nbsp;KB) | 72× less<br>(503 → 7&nbsp;KB) |
-| `parse` `cursor` (valid) | 20× faster<br>(473.3 → 23.6&nbsp;ns) | 17× faster<br>(407.9 → 23.5&nbsp;ns) | 10× faster<br>(290.8 → 29.0&nbsp;ns) | 69× faster<br>(698.8 → 10.1&nbsp;ns) | — |
-| `safeParse` `cursor` (valid) | 24× faster<br>(475.6 → 19.9&nbsp;ns) | 20× faster<br>(403.7 → 20.7&nbsp;ns) | 11× faster<br>(291.1 → 27.1&nbsp;ns) | 67× faster<br>(687.8 → 10.3&nbsp;ns) | — |
-| `safeParse` `patch[3]` (valid) | 16× faster<br>(1,316 → 79.9&nbsp;ns) | 11× faster<br>(882.5 → 77.5&nbsp;ns) | 5.7× faster<br>(1,001 → 174.1&nbsp;ns) | 38× faster<br>(1,939 → 51.5&nbsp;ns) | 202× faster<br>(12,826 → 63.6&nbsp;ns) |
-| `safeParse` invalid | 134× faster<br>(1,291 → 9.6&nbsp;ns) | 54× faster<br>(517.5 → 9.5&nbsp;ns) | 17× faster<br>(156.5 → 9.4&nbsp;ns) | 252× faster<br>(3,125 → 12.4&nbsp;ns) | 1,044× faster<br>(12,739 → 12.2&nbsp;ns) |
-| `stringify` `cursor` | 7.4× faster<br>(71.2 → 9.6&nbsp;ns) | 7.3× faster<br>(70.4 → 9.7&nbsp;ns) | 7.4× faster<br>(68.4 → 9.3&nbsp;ns) | 7.4× faster<br>(71.4 → 9.7&nbsp;ns) | — |
+| Cold V8 heap Δ | 108× less<br>(1,786 → 16.5&nbsp;KB) | 5.5× less<br>(88.8 → 16.1&nbsp;KB) | 88× less<br>(1,534 → 17.5&nbsp;KB) | 104× less<br>(1,462 → 14.1&nbsp;KB) | 22× less<br>(325 → 14.9&nbsp;KB) |
+| Post-50k heap Δ | 43× less<br>(1,962 → 45.4&nbsp;KB) | 4.2× less<br>(760 → 181&nbsp;KB) | 34× less<br>(2,801 → 83.0&nbsp;KB) | 4.6× less<br>(2,335 → 505&nbsp;KB) | 5.9× less<br>(3,661 → 625&nbsp;KB) |
+| OS RSS Δ / isolate | 562× less<br>(6,749 → 12&nbsp;KB) | 8.5× less<br>(111 → 13&nbsp;KB) | 135× less<br>(4,457 → 33&nbsp;KB) | 385× less<br>(4,621 → 12&nbsp;KB) | 94× less<br>(566 → 6&nbsp;KB) |
+| `parse` `cursor` (valid) | 20× faster<br>(479.3 → 23.8&nbsp;ns) | 17× faster<br>(407.6 → 24.0&nbsp;ns) | 17× faster<br>(296.9 → 17.4&nbsp;ns) | 63× faster<br>(704.2 → 11.2&nbsp;ns) | — |
+| `safeParse` `cursor` (valid) | 24× faster<br>(477.4 → 20.1&nbsp;ns) | 20× faster<br>(406.9 → 20.7&nbsp;ns) | 18× faster<br>(293.2 → 16.2&nbsp;ns) | 67× faster<br>(687.3 → 10.3&nbsp;ns) | — |
+| `safeParse` `patch[3]` (valid) | 17× faster<br>(1,335 → 79.3&nbsp;ns) | 11× faster<br>(897.7 → 79.4&nbsp;ns) | 8.9× faster<br>(1,011 → 114.0&nbsp;ns) | 40× faster<br>(1,977 → 49.6&nbsp;ns) | 84× faster<br>(13,120 → 156.8&nbsp;ns) |
+| `safeParse` invalid | 135× faster<br>(1,327 → 9.8&nbsp;ns) | 56× faster<br>(522.6 → 9.3&nbsp;ns) | 17× faster<br>(163.7 → 9.7&nbsp;ns) | 248× faster<br>(3,155 → 12.7&nbsp;ns) | 484× faster<br>(13,095 → 27.0&nbsp;ns) |
+| `stringify` `cursor` | 7.7× faster<br>(74.2 → 9.7&nbsp;ns) | 6.8× faster<br>(71.9 → 10.6&nbsp;ns) | 0.9×<br>(69.8 → 79.9&nbsp;ns) | 7.5× faster<br>(74.7 → 9.9&nbsp;ns) | — |
 
-<sub>Before → after adding <code>turboschema()</code>, measured in native Cloudflare <code>workerd</code> V8 on a 3-variant WebSocket union (<code>bun run bench:workerd</code>). Heap deltas via V8 CDP <code>Runtime.getHeapUsage</code> vs empty Worker; RSS via 16-isolate median boot. Also compiles plain TypeScript types via Typia with zero <code>ts-patch</code> (2.44&nbsp;KB gz, +16.1&nbsp;KB cold heap, 21.6&nbsp;ns validate, zero <code>eval</code>). † Yup v1 has no discriminated union; measured on the nested strict <code>patch[3]</code> object (<code>isValidSync</code>). ‡ ArkType's JIT uses <code>new Function()</code> and falls back to interpreted mode under <code>workerd</code> CSP; <code>turboschema</code> compiles it AOT with zero <code>eval</code>.</sub>
+<sub>Before → after adding <code>turboschema()</code>, measured in native Cloudflare <code>workerd</code> V8 on a 3-variant WebSocket union (<code>bun run bench:workerd</code>). Heap deltas via V8 CDP <code>Runtime.getHeapUsage</code> vs empty Worker; RSS via 16-isolate median boot. Also compiles plain TypeScript types via Typia with zero <code>ts-patch</code> (2.25&nbsp;KB gz, +16.1&nbsp;KB cold heap, 14.7&nbsp;ns validate, zero <code>eval</code>). † Yup v1 has no discriminated union; measured on the nested strict <code>patch[3]</code> object (<code>isValidSync</code>). ‡ ArkType's JIT uses <code>new Function()</code> and falls back to interpreted mode under <code>workerd</code> CSP; <code>turboschema</code> compiles it AOT with zero <code>eval</code>.</sub>
 
 ## 1-line setup
 

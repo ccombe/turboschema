@@ -49,10 +49,10 @@ export const METRIC_VIEWS: Record<MetricKey, MetricView> = {
     subtitle: "gzipped production bundle · native = 100% · workerd V8",
     rows: [
       row("zod", [{ label: "gzip", native: 92.36, turbo: 2.24, unit: "kb", verb: "smaller" }]),
-      row("valibot", [{ label: "gzip", native: 2.86, turbo: 2.15, unit: "kb", verb: "smaller" }]),
-      row("arktype", [{ label: "gzip", native: 121.53, turbo: 2.22, unit: "kb", verb: "smaller" }], "drops eval"),
-      row("effect", [{ label: "gzip", native: 56.34, turbo: 1.82, unit: "kb", verb: "smaller" }], "drops eval"),
-      row("yup", [{ label: "gzip", native: 13.64, turbo: 1.56, unit: "kb", verb: "smaller" }], "patch[3]"),
+      row("valibot", [{ label: "gzip", native: 2.86, turbo: 2.18, unit: "kb", verb: "smaller" }]),
+      row("arktype", [{ label: "gzip", native: 121.53, turbo: 2.10, unit: "kb", verb: "smaller" }]),
+      row("effect", [{ label: "gzip", native: 56.34, turbo: 1.82, unit: "kb", verb: "smaller" }]),
+      row("yup", [{ label: "gzip", native: 13.64, turbo: 1.70, unit: "kb", verb: "smaller" }], "patch[3]"),
     ],
   },
   speed: {
@@ -62,24 +62,24 @@ export const METRIC_VIEWS: Record<MetricKey, MetricView> = {
     subtitle: "valid safeParse & invalid rejection · lower is faster",
     rows: [
       row("zod", [
-        { label: "valid", native: 475.6, turbo: 19.9, unit: "ns", verb: "faster" },
-        { label: "invalid", native: 1291.1, turbo: 9.6, unit: "ns", verb: "faster" },
+        { label: "valid", native: 477.4, turbo: 20.1, unit: "ns", verb: "faster" },
+        { label: "invalid", native: 1327.2, turbo: 9.8, unit: "ns", verb: "faster" },
       ]),
       row("valibot", [
-        { label: "valid", native: 403.7, turbo: 20.7, unit: "ns", verb: "faster" },
-        { label: "invalid", native: 517.5, turbo: 9.5, unit: "ns", verb: "faster" },
+        { label: "valid", native: 406.9, turbo: 20.7, unit: "ns", verb: "faster" },
+        { label: "invalid", native: 522.6, turbo: 9.3, unit: "ns", verb: "faster" },
       ]),
       row("arktype", [
-        { label: "valid", native: 291.1, turbo: 27.1, unit: "ns", verb: "faster" },
-        { label: "invalid", native: 156.5, turbo: 9.4, unit: "ns", verb: "faster" },
+        { label: "valid", native: 293.2, turbo: 16.2, unit: "ns", verb: "faster" },
+        { label: "invalid", native: 163.7, turbo: 9.7, unit: "ns", verb: "faster" },
       ]),
       row("effect", [
-        { label: "valid", native: 687.8, turbo: 10.3, unit: "ns", verb: "faster" },
-        { label: "invalid", native: 3124.7, turbo: 12.4, unit: "ns", verb: "faster" },
+        { label: "valid", native: 687.3, turbo: 10.3, unit: "ns", verb: "faster" },
+        { label: "invalid", native: 3154.7, turbo: 12.7, unit: "ns", verb: "faster" },
       ]),
       row("yup", [
-        { label: "valid", native: 12826.3, turbo: 63.6, unit: "ns", verb: "faster" },
-        { label: "invalid", native: 12738.7, turbo: 12.2, unit: "ns", verb: "faster" },
+        { label: "valid", native: 13120.4, turbo: 156.8, unit: "ns", verb: "faster" },
+        { label: "invalid", native: 13095.4, turbo: 27.0, unit: "ns", verb: "faster" },
       ], "patch[3]"),
     ],
   },
@@ -91,23 +91,23 @@ export const METRIC_VIEWS: Record<MetricKey, MetricView> = {
     rows: [
       row("zod", [
         { label: "V8 heap", native: 1786.0, turbo: 16.5, unit: "kb", verb: "less" },
-        { label: "OS RSS", native: 6698, turbo: 12, unit: "kb", verb: "less" },
+        { label: "OS RSS", native: 6749, turbo: 12, unit: "kb", verb: "less" },
       ]),
       row("valibot", [
         { label: "V8 heap", native: 88.8, turbo: 16.1, unit: "kb", verb: "less" },
-        { label: "OS RSS", native: 107, turbo: 61, unit: "kb", verb: "less" },
+        { label: "OS RSS", native: 111, turbo: 13, unit: "kb", verb: "less" },
       ]),
       row("arktype", [
-        { label: "V8 heap", native: 1533.5, turbo: 16.7, unit: "kb", verb: "less" },
-        { label: "OS RSS", native: 4488, turbo: 8, unit: "kb", verb: "less" },
+        { label: "V8 heap", native: 1533.5, turbo: 17.5, unit: "kb", verb: "less" },
+        { label: "OS RSS", native: 4457, turbo: 33, unit: "kb", verb: "less" },
       ]),
       row("effect", [
         { label: "V8 heap", native: 1462.2, turbo: 14.1, unit: "kb", verb: "less" },
-        { label: "OS RSS", native: 4605, turbo: 8, unit: "kb", verb: "less" },
+        { label: "OS RSS", native: 4621, turbo: 12, unit: "kb", verb: "less" },
       ]),
       row("yup", [
-        { label: "V8 heap", native: 324.6, turbo: 13.0, unit: "kb", verb: "less" },
-        { label: "OS RSS", native: 503, turbo: 7, unit: "kb", verb: "less" },
+        { label: "V8 heap", native: 324.6, turbo: 14.9, unit: "kb", verb: "less" },
+        { label: "OS RSS", native: 566, turbo: 6, unit: "kb", verb: "less" },
       ], "patch[3]"),
     ],
   },

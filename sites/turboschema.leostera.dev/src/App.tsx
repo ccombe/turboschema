@@ -94,7 +94,7 @@ export default function App() {
           <p className="tagline">Drop-in optimising compiler for your existing schemas &amp; parsers</p>
           <p className="description">
             With turboschema you can optimise your existing schemas at bundle-time, shipping up to
-            55× smaller schema code, that runs up to 202× faster, using up to 108× less memory —
+            58× smaller schema code, that runs up to 84× faster, using up to 108× less memory —
             without sacrificing great errors during development or testing.
           </p>
           <div className="onboard-action">
