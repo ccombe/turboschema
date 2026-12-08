@@ -1,19 +1,23 @@
 /**
  * Real Cloudflare Workers (`workerd` V8) benchmark comparing:
- *  - Zod v4 (runtime in workerd where `new Function` is genuinely blocked)
- *  - zod-aot@0.21.9 (compat: false)
+ *  - Zod v4 (runtime parser)
+ *  - Zod v4 `z.compile(..., { strict: true })` (startup JIT via `new Function()`)
+ *  - zod-aot@0.21.9 (`zodCompat: false`)
  *  - Valibot v1.6 (tree-shakeable modular runtime validator)
- *  - zod-opt (inlined AOT)
+ *  - zod-opt (inlined AOT — zero `zod`, zero `eval`)
  *
- * Boots all four minified Worker bundles inside real `workerd` via a generated
- * .capnp config and measures both bundle size (min + gzip) and V8 runtime ns/op
- * using host-timed large batches (immune to Workers' Spectre clock clamping).
+ * Measures four dimensions inside real `workerd`:
+ *  1. Production bundle size (minified + gzipped)
+ *  2. Actual isolate memory (V8 CDP `Runtime.getHeapUsage` cold & post-load + OS physical footprint Δ/isolate)
+ *  3. Isolate startup time (per-isolate cold-boot Δ vs empty worker across N=16 isolates)
+ *  4. Runtime throughput (`ns/op` via host-timed large batches, immune to Workers clock clamping)
  */
 
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
 import * as esbuild from "esbuild";
 import zodAotEsbuild from "zod-aot/esbuild";
@@ -23,7 +27,37 @@ const REPO_ROOT = resolve(import.meta.dir, "..");
 const RUNTIME_ENTRY = resolve(REPO_ROOT, "packages/core/src/runtime.ts");
 const PACKAGE_ENTRY = resolve(REPO_ROOT, "packages/core/src/index.ts");
 
-const WORKERD_BIN = process.env.WORKERD_BIN ?? "workerd";
+const WORKERD_BIN_RAW = process.env.WORKERD_BIN ?? "workerd";
+const ISOLATE_REPLICAS = 16;
+const STARTUP_RUNS = 3;
+
+/**
+ * If WORKERD_BIN points to npm's JS wrapper (`node_modules/.bin/workerd`), resolve
+ * the underlying native Mach-O/ELF binary via `../lib/main.js` so spawning measures
+ * real workerd startup & physical memory directly without Node.js wrapper overhead.
+ */
+async function resolveNativeWorkerdBin(candidate: string): Promise<string> {
+  try {
+    const real = await realpath(candidate);
+    const head = (await readFile(real, "utf8")).slice(0, 64);
+    if (!head.startsWith("#!/usr/bin/env node")) return real;
+    const mainJs = resolve(dirname(real), "../lib/main.js");
+    const mod: unknown = await import(pathToFileURL(mainJs).href);
+    if (typeof mod === "object" && mod !== null && "default" in mod && typeof mod.default === "string") {
+      return mod.default;
+    }
+    return real;
+  } catch {
+    return candidate;
+  }
+}
+
+const EMPTY_WORKER_SRC = `export default {
+  fetch() {
+    return new Response("ok");
+  },
+};
+`;
 
 const ZOD_SCHEMA_BODY = `
 import { z } from "zod";
@@ -145,6 +179,34 @@ export default {
 };
 `;
 
+interface WorkerSpec {
+  readonly id: string;
+  readonly label: string;
+  readonly port: number;
+  readonly minBytes: number;
+  readonly gzipBytes: number;
+  readonly hasZod: boolean;
+  readonly hasEval: boolean;
+}
+
+interface HeapUsage {
+  readonly usedSize: number;
+  readonly totalSize: number;
+  readonly embedderHeapUsedSize: number;
+}
+
+interface StartupMemorySample {
+  readonly bootMs: number;
+  readonly footprintKb: number | null;
+}
+
+interface IsolateProfile {
+  readonly coldHeap: HeapUsage;
+  readonly warmHeap: HeapUsage;
+  readonly boot16Ms: number;
+  readonly footprint16Kb: number | null;
+}
+
 function closeAndResolvePort(
   srv: ReturnType<typeof createServer>,
   resolvePort: (p: number) => void,
@@ -172,22 +234,85 @@ async function waitForHealth(url: string, deadlineMs: number): Promise<void> {
   if (Date.now() >= deadlineMs) {
     throw new Error(`workerd did not become healthy at ${url}`);
   }
-  await new Promise((r) => setTimeout(r, 25));
+  await new Promise((r) => setTimeout(r, 8));
   return waitForHealth(url, deadlineMs);
-}
-
-interface WorkerSpec {
-  readonly id: string;
-  readonly label: string;
-  readonly port: number;
-  readonly minBytes: number;
-  readonly gzipBytes: number;
-  readonly hasZod: boolean;
-  readonly hasEval: boolean;
 }
 
 function fmtBytes(b: number): string {
   return b >= 1024 ? `${(b / 1024).toFixed(2)} KB` : `${b} B`;
+}
+
+function fmtKb(bytes: number): string {
+  const kb = bytes / 1024;
+  return `${kb >= 0 ? "" : "-"}${Math.abs(kb).toFixed(1)} KB`;
+}
+
+function fmtSignedKb(bytes: number): string {
+  const kb = bytes / 1024;
+  return `${kb >= 0 ? "+" : "-"}${Math.abs(kb).toFixed(1)} KB`;
+}
+
+function median(values: ReadonlyArray<number>): number {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.floor(sorted.length / 2)] ?? 0;
+}
+
+function readProcessFootprintKb(pid: number): number | null {
+  const ps = Bun.spawnSync(["ps", "-o", "rss=", "-p", String(pid)]);
+  if (ps.exitCode !== 0) return null;
+  const kb = Number(ps.stdout.toString().trim());
+  return Number.isFinite(kb) ? kb : null;
+}
+
+function isHeapUsageResponse(raw: unknown): raw is {
+  id: number;
+  result: { usedSize: number; totalSize: number; embedderHeapUsedSize?: number };
+} {
+  if (typeof raw !== "object" || raw === null) return false;
+  if (!("id" in raw) || !("result" in raw)) return false;
+  const result = raw.result;
+  if (typeof result !== "object" || result === null) return false;
+  return (
+    "usedSize" in result &&
+    typeof result.usedSize === "number" &&
+    "totalSize" in result &&
+    typeof result.totalSize === "number"
+  );
+}
+
+function queryCdpHeap(wsUrl: string): Promise<HeapUsage> {
+  return new Promise((res, rej) => {
+    const ws = new WebSocket(wsUrl);
+    const timer = setTimeout(() => {
+      ws.close();
+      rej(new Error(`CDP timeout querying ${wsUrl}`));
+    }, 3000);
+
+    ws.addEventListener("open", () => {
+      ws.send(JSON.stringify({ id: 1, method: "Runtime.getHeapUsage" }));
+    });
+    ws.addEventListener("message", (ev) => {
+      const parsed: unknown = JSON.parse(String(ev.data));
+      if (isHeapUsageResponse(parsed) && parsed.id === 1) {
+        clearTimeout(timer);
+        ws.close();
+        res({
+          usedSize: parsed.result.usedSize,
+          totalSize: parsed.result.totalSize,
+          embedderHeapUsedSize: parsed.result.embedderHeapUsedSize ?? 0,
+        });
+      }
+    });
+    ws.addEventListener("error", () => {
+      clearTimeout(timer);
+      rej(new Error(`CDP WebSocket error for ${wsUrl}`));
+    });
+  });
+}
+
+async function getIsolateHeapUsage(inspectorPort: number, serviceName: string): Promise<HeapUsage> {
+  return queryCdpHeap(`ws://127.0.0.1:${inspectorPort}/${serviceName}`);
 }
 
 async function fetchTimed(url: string): Promise<number> {
@@ -214,13 +339,11 @@ async function measureOp(port: number, op: string, n: number): Promise<number> {
   await runSequentialSamples(url, 2);
 
   const noopSamples = await runSequentialSamples(noopUrl, 5);
-  noopSamples.sort((a, b) => a - b);
-  const noopNs = noopSamples[2] ?? 0;
+  const noopNs = median(noopSamples);
 
   const rawSamples = await runSequentialSamples(url, 5);
   const samples = rawSamples.map((ns) => Math.max(1, ns - noopNs) / n);
-  samples.sort((a, b) => a - b);
-  return samples[2] ?? 0;
+  return median(samples);
 }
 
 async function buildWorkerBundle(
@@ -256,6 +379,109 @@ async function buildWorkerBundle(
   };
 }
 
+async function findFreePorts(count: number): Promise<number[]> {
+  if (count <= 0) return [];
+  const port = await findFreePort();
+  const rest = await findFreePorts(count - 1);
+  return [port, ...rest];
+}
+
+async function measureReplicatedBootOnce(
+  workerdBin: string,
+  dir: string,
+  workerId: string,
+  replicas: number,
+): Promise<StartupMemorySample> {
+  const ports = await findFreePorts(replicas);
+  const names = ports.map((_, i) => `r${i}`);
+  const capnp = `using Workerd = import "/workerd/workerd.capnp";
+
+const config :Workerd.Config = (
+  services = [
+${names.map((n) => `    (name = "${n}", worker = .worker${n}),`).join("\n")}
+  ],
+  sockets = [
+${names.map((n, i) => `    (name = "h${i}", address = "127.0.0.1:${ports[i]}", http = (), service = "${n}"),`).join("\n")}
+  ],
+);
+
+${names
+  .map(
+    (n) => `const worker${n} :Workerd.Worker = (
+  modules = [(name = "worker.mjs", esModule = embed "${workerId}.mjs")],
+  compatibilityDate = "2026-10-27",
+);`,
+  )
+  .join("\n\n")}
+`;
+  const capnpPath = join(dir, `boot-${workerId}-${ports[0]}.capnp`);
+  await writeFile(capnpPath, capnp, "utf8");
+
+  const t0 = Bun.nanoseconds();
+  const proc = Bun.spawn([workerdBin, "serve", capnpPath], {
+    cwd: dir,
+    stdout: "ignore",
+    stderr: "pipe",
+  });
+  try {
+    const deadline = Date.now() + 15_000;
+    await Promise.all(
+      ports.map((port) => waitForHealth(`http://127.0.0.1:${port}/health`, deadline)),
+    );
+    const bootMs = (Bun.nanoseconds() - t0) / 1e6;
+    const footprintKb = readProcessFootprintKb(proc.pid);
+    return { bootMs, footprintKb };
+  } finally {
+    proc.kill("SIGKILL");
+    proc.unref();
+  }
+}
+
+async function collectBootSamples(
+  workerdBin: string,
+  dir: string,
+  workerId: string,
+  replicas: number,
+  remaining: number,
+): Promise<StartupMemorySample[]> {
+  if (remaining <= 0) return [];
+  const sample = await measureReplicatedBootOnce(workerdBin, dir, workerId, replicas);
+  const rest = await collectBootSamples(workerdBin, dir, workerId, replicas, remaining - 1);
+  return [sample, ...rest];
+}
+
+async function profileIsolates(
+  workerdBin: string,
+  dir: string,
+  allSpecs: ReadonlyArray<WorkerSpec>,
+  inspectorPort: number,
+  idx = 0,
+): Promise<Map<string, IsolateProfile>> {
+  const spec = allSpecs[idx];
+  if (!spec) return new Map();
+
+  // Cold heap right after startup + /health (before running parse workload)
+  const coldHeap = await getIsolateHeapUsage(inspectorPort, spec.id);
+
+  // Run 50k valid parses (for non-empty workers) to measure steady-state post-load V8 heap
+  if (spec.id !== "empty") {
+    await fetchTimed(`http://127.0.0.1:${spec.port}/?op=safe_patch&n=50000`);
+  }
+  const warmHeap = await getIsolateHeapUsage(inspectorPort, spec.id);
+
+  // Measure fresh workerd startup time & OS physical footprint across N=16 isolates
+  const samples = await collectBootSamples(workerdBin, dir, spec.id, ISOLATE_REPLICAS, STARTUP_RUNS);
+  const boot16Ms = median(samples.map((s) => s.bootMs));
+  const footprints = samples
+    .map((s) => s.footprintKb)
+    .filter((v): v is number => v !== null);
+  const footprint16Kb = footprints.length > 0 ? median(footprints) : null;
+
+  const rest = await profileIsolates(workerdBin, dir, allSpecs, inspectorPort, idx + 1);
+  rest.set(spec.id, { coldHeap, warmHeap, boot16Ms, footprint16Kb });
+  return rest;
+}
+
 async function measureRow(
   specs: ReadonlyArray<WorkerSpec>,
   op: string,
@@ -270,10 +496,17 @@ async function measureRow(
 }
 
 async function main() {
+  const workerdBin = await resolveNativeWorkerdBin(WORKERD_BIN_RAW);
   const dir = await mkdtemp(join(tmpdir(), "zod-opt-workerd-"));
   let proc: Bun.Subprocess | null = null;
 
   try {
+    const emptySpec = await buildWorkerBundle(dir, {
+      id: "empty",
+      label: "empty baseline",
+      src: EMPTY_WORKER_SRC,
+    });
+
     const sources: ReadonlyArray<{
       id: string;
       label: string;
@@ -286,6 +519,16 @@ async function main() {
         src: `${ZOD_SCHEMA_BODY}
 const handleParse = (x: unknown) => ClientMessage.parse(x);
 const handleSafe = (x: unknown) => ClientMessage.safeParse(x);
+const handleStringify = (x: unknown) => JSON.stringify(x);
+${WORKER_HARNESS}`,
+      },
+      {
+        id: "zodCompile",
+        label: "zod z.compile",
+        src: `${ZOD_SCHEMA_BODY}
+const compiled = z.compile(ClientMessage, { strict: true });
+const handleParse = (x: unknown) => compiled.parse(x);
+const handleSafe = (x: unknown) => compiled.safeParse(x);
 const handleStringify = (x: unknown) => JSON.stringify(x);
 ${WORKER_HARNESS}`,
       },
@@ -329,19 +572,21 @@ ${WORKER_HARNESS}`,
     ];
 
     const specs = await Promise.all(sources.map((item) => buildWorkerBundle(dir, item)));
+    const allSpecs = [emptySpec, ...specs];
+    const inspectorPort = await findFreePort();
 
     const capnp = `using Workerd = import "/workerd/workerd.capnp";
 
 const config :Workerd.Config = (
   services = [
-${specs.map((s) => `    (name = "${s.id}", worker = .worker${s.id}),`).join("\n")}
+${allSpecs.map((s) => `    (name = "${s.id}", worker = .worker${s.id}),`).join("\n")}
   ],
   sockets = [
-${specs.map((s) => `    (name = "sock${s.id}", address = "127.0.0.1:${s.port}", http = (), service = "${s.id}"),`).join("\n")}
+${allSpecs.map((s) => `    (name = "sock${s.id}", address = "127.0.0.1:${s.port}", http = (), service = "${s.id}"),`).join("\n")}
   ],
 );
 
-${specs
+${allSpecs
   .map(
     (s) => `const worker${s.id} :Workerd.Worker = (
   modules = [(name = "worker.mjs", esModule = embed "${s.id}.mjs")],
@@ -353,21 +598,28 @@ ${specs
     const capnpPath = join(dir, "bench.capnp");
     await writeFile(capnpPath, capnp, "utf8");
 
-    proc = Bun.spawn([WORKERD_BIN, "serve", capnpPath], {
-      cwd: dir,
-      stdout: "pipe",
-      stderr: "pipe",
-    });
+    proc = Bun.spawn(
+      [workerdBin, "serve", `--inspector-addr=127.0.0.1:${inspectorPort}`, capnpPath],
+      {
+        cwd: dir,
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    );
 
     try {
       const deadline = Date.now() + 8000;
-      await Promise.all(specs.map((s) => waitForHealth(`http://127.0.0.1:${s.port}/health`, deadline)));
+      await Promise.all(
+        allSpecs.map((s) => waitForHealth(`http://127.0.0.1:${s.port}/health`, deadline)),
+      );
     } catch (err) {
       const stderrText =
         proc.stderr && typeof proc.stderr !== "number"
           ? await new Response(proc.stderr).text().catch(() => "")
           : "";
-      throw new Error(`${err instanceof Error ? err.message : String(err)}\nworkerd stderr:\n${stderrText}`);
+      throw new Error(
+        `${err instanceof Error ? err.message : String(err)}\nworkerd stderr:\n${stderrText}`,
+      );
     }
 
     const base = specs[0];
@@ -378,7 +630,46 @@ ${specs
       const rMin = (base.minBytes / s.minBytes).toFixed(1);
       const rGz = (base.gzipBytes / s.gzipBytes).toFixed(1);
       console.log(
-        `${s.label.padEnd(18)} | ${fmtBytes(s.minBytes).padStart(9)} min (${rMin.padStart(5)}x) | ${fmtBytes(s.gzipBytes).padStart(8)} gz (${rGz.padStart(5)}x) | zod:${s.hasZod ? "YES" : "NO "} | eval:${s.hasEval ? "YES" : "NO "}`,
+        `${s.label.padEnd(16)} | ${fmtBytes(s.minBytes).padStart(9)} min (${rMin.padStart(5)}x) | ${fmtBytes(s.gzipBytes).padStart(8)} gz (${rGz.padStart(5)}x) | zod:${s.hasZod ? "YES" : "NO "} | eval:${s.hasEval ? "YES" : "NO "}`,
+      );
+    }
+
+    await fetch(`http://127.0.0.1:${inspectorPort}/json/list`, {
+      signal: AbortSignal.timeout(2000),
+    });
+    const profiles = await profileIsolates(workerdBin, dir, allSpecs, inspectorPort);
+    const emptyProfile = profiles.get("empty");
+    if (!emptyProfile) throw new Error("missing empty baseline profile");
+
+    console.log(
+      `\n=== 2. Isolate Memory & Startup Time (workerd V8 — CDP heap + ${ISOLATE_REPLICAS}x isolate boot, median of ${STARTUP_RUNS}) ===`,
+    );
+    console.log(
+      `${"Target".padEnd(16)} | ${"Cold V8 heap".padStart(12)} | ${"Δ vs empty".padStart(11)} | ${"Post-50k heap".padStart(13)} | ${"RSS Δ/iso".padStart(10)} | ${"16x boot".padStart(9)} | ${"Startup Δ/iso".padStart(13)}`,
+    );
+    console.log("-".repeat(99));
+
+    for (const s of allSpecs) {
+      const p = profiles.get(s.id);
+      if (!p) continue;
+      const heapDelta = p.coldHeap.usedSize - emptyProfile.coldHeap.usedSize;
+      const osDeltaKb =
+        p.footprint16Kb !== null && emptyProfile.footprint16Kb !== null
+          ? (p.footprint16Kb - emptyProfile.footprint16Kb) / ISOLATE_REPLICAS
+          : null;
+      const startupDeltaMs = (p.boot16Ms - emptyProfile.boot16Ms) / ISOLATE_REPLICAS;
+      const osText =
+        osDeltaKb === null
+          ? "n/a"
+          : s.id === "empty"
+            ? `${((p.footprint16Kb ?? 0) / 1024).toFixed(1)} MB`
+            : `${osDeltaKb >= 0 ? "+" : "-"}${Math.abs(osDeltaKb).toFixed(0)} KB`;
+      const startText =
+        s.id === "empty"
+          ? "baseline"
+          : `${startupDeltaMs >= 0 ? "+" : "-"}${Math.abs(startupDeltaMs).toFixed(2)} ms`;
+      console.log(
+        `${s.label.padEnd(16)} | ${fmtKb(p.coldHeap.usedSize).padStart(12)} | ${(s.id === "empty" ? "baseline" : fmtSignedKb(heapDelta)).padStart(11)} | ${fmtKb(p.warmHeap.usedSize).padStart(13)} | ${osText.padStart(10)} | ${(p.boot16Ms.toFixed(1) + " ms").padStart(9)} | ${startText.padStart(13)}`,
       );
     }
 
@@ -391,7 +682,9 @@ ${specs
       ["stringify patch[3]", "stringify_patch", 100_000],
     ];
 
-    console.log("\n=== 2. Cloudflare Worker (workerd V8) Runtime Throughput (ns/op — lower is faster) ===");
+    console.log(
+      "\n=== 3. Cloudflare Worker (workerd V8) Runtime Throughput (ns/op — lower is faster) ===",
+    );
     const header = "Workload".padEnd(28) + specs.map((s) => s.label.padStart(20)).join("");
     console.log(header);
     console.log("-".repeat(header.length));
@@ -403,7 +696,8 @@ ${specs
       const times = await measureRow(specs, op, n);
       const baseNs = times[0] ?? 1;
       const cells = times.map((ns, i) => {
-        const txt = i === 0 ? `${ns.toFixed(1)} ns` : `${ns.toFixed(1)} ns (${(baseNs / ns).toFixed(1)}x)`;
+        const txt =
+          i === 0 ? `${ns.toFixed(1)} ns` : `${ns.toFixed(1)} ns (${(baseNs / ns).toFixed(1)}x)`;
         return txt.padStart(20);
       });
       console.log(label.padEnd(28) + cells.join(""));
