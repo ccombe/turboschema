@@ -6,21 +6,20 @@ A drop-in, bundle-time optimizing parser for Zod, Valibot, ArkType, Effect Schem
 - Zero library in production — strips `zod`, `valibot`, `arktype`, `effect`, `yup`, and `typia` from your bundle with zero `eval` or `new Function` (safe for Cloudflare Workers / `workerd` CSP).
 - Rich errors in dev/test, fail-fast errors in prod — keep native library diagnostics locally; ship minimal `{ path, message }` errors in production.
 
-| Metric | Zod v4 | Valibot 1.6 | ArkType v3 | Effect v3 | Yup v1.7<sup>†</sup> |
+| Metric (12-schema Worker + DO app) | Zod v4 | Valibot 1.6 | ArkType v3 | Effect v3 | Yup v1.7 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Minified bundle | 65× smaller<br>(444.7 → 6.8&nbsp;KB) | 1.2× smaller<br>(8.6 → 7.1&nbsp;KB) | 45× smaller<br>(361.4 → 8.0&nbsp;KB) | 30× smaller<br>(175.9 → 5.9&nbsp;KB) | 8.2× smaller<br>(42.3 → 5.1&nbsp;KB) |
-| Gzipped bundle | 41× smaller<br>(92.4 → 2.24&nbsp;KB) | 1.3× smaller<br>(2.86 → 2.18&nbsp;KB) | 58× smaller<br>(121.5 → 2.10&nbsp;KB) | 31× smaller<br>(56.3 → 1.82&nbsp;KB) | 8.0× smaller<br>(13.6 → 1.70&nbsp;KB) |
-| Uses `eval` / `new Function` | no → no | no → no | yes<sup>‡</sup> → no | yes → no | no → no |
-| Cold V8 heap Δ | 108× less<br>(1,786 → 16.5&nbsp;KB) | 5.5× less<br>(88.8 → 16.1&nbsp;KB) | 88× less<br>(1,534 → 17.5&nbsp;KB) | 104× less<br>(1,462 → 14.1&nbsp;KB) | 22× less<br>(325 → 14.9&nbsp;KB) |
-| Post-50k heap Δ | 43× less<br>(1,962 → 45.4&nbsp;KB) | 4.2× less<br>(760 → 181&nbsp;KB) | 34× less<br>(2,801 → 83.0&nbsp;KB) | 4.6× less<br>(2,335 → 505&nbsp;KB) | 5.9× less<br>(3,661 → 625&nbsp;KB) |
-| OS RSS Δ / isolate | 562× less<br>(6,749 → 12&nbsp;KB) | 8.5× less<br>(111 → 13&nbsp;KB) | 135× less<br>(4,457 → 33&nbsp;KB) | 385× less<br>(4,621 → 12&nbsp;KB) | 94× less<br>(566 → 6&nbsp;KB) |
-| `parse` `cursor` (valid) | 20× faster<br>(479.3 → 23.8&nbsp;ns) | 17× faster<br>(407.6 → 24.0&nbsp;ns) | 17× faster<br>(296.9 → 17.4&nbsp;ns) | 63× faster<br>(704.2 → 11.2&nbsp;ns) | — |
-| `safeParse` `cursor` (valid) | 24× faster<br>(477.4 → 20.1&nbsp;ns) | 20× faster<br>(406.9 → 20.7&nbsp;ns) | 18× faster<br>(293.2 → 16.2&nbsp;ns) | 67× faster<br>(687.3 → 10.3&nbsp;ns) | — |
-| `safeParse` `patch[3]` (valid) | 17× faster<br>(1,335 → 79.3&nbsp;ns) | 11× faster<br>(897.7 → 79.4&nbsp;ns) | 8.9× faster<br>(1,011 → 114.0&nbsp;ns) | 40× faster<br>(1,977 → 49.6&nbsp;ns) | 84× faster<br>(13,120 → 156.8&nbsp;ns) |
-| `safeParse` invalid | 135× faster<br>(1,327 → 9.8&nbsp;ns) | 56× faster<br>(522.6 → 9.3&nbsp;ns) | 17× faster<br>(163.7 → 9.7&nbsp;ns) | 248× faster<br>(3,155 → 12.7&nbsp;ns) | 484× faster<br>(13,095 → 27.0&nbsp;ns) |
-| `stringify` `cursor` | 7.7× faster<br>(74.2 → 9.7&nbsp;ns) | 6.8× faster<br>(71.9 → 10.6&nbsp;ns) | 0.9×<br>(69.8 → 79.9&nbsp;ns) | 7.5× faster<br>(74.7 → 9.9&nbsp;ns) | — |
+| Minified bundle | 13× smaller<br>(451.8 → 36.1&nbsp;KB) | 2.4× larger<br>(14.9 → 35.2&nbsp;KB) | 11× smaller<br>(368.3 → 33.6&nbsp;KB) | 5.0× smaller<br>(182.6 → 36.5&nbsp;KB) | 1.2× smaller<br>(50.4 → 41.5&nbsp;KB) |
+| Gzipped bundle | 13× smaller<br>(94.4 → 7.26&nbsp;KB) | 1.4× larger<br>(4.96 → 6.85&nbsp;KB) | 19× smaller<br>(123.5 → 6.39&nbsp;KB) | 8.4× smaller<br>(58.5 → 7.00&nbsp;KB) | 2.2× smaller<br>(16.0 → 7.25&nbsp;KB) |
+| Uses `eval` / `new Function` | no → no | no → no | yes<sup>†</sup> → no | yes → no | no → no |
+| Cold V8 heap Δ | 21× less<br>(2,303 → 107.5&nbsp;KB) | 2.4× less<br>(254.5 → 105.6&nbsp;KB) | 13× less<br>(1,444 → 114.6&nbsp;KB) | 19× less<br>(2,068 → 109.6&nbsp;KB) | 3.4× less<br>(480 → 140.3&nbsp;KB) |
+| OS RSS Δ / isolate | 51× less<br>(7,259 → 142&nbsp;KB) | 2.5× less<br>(374 → 149&nbsp;KB) | 17× less<br>(5,685 → 343&nbsp;KB) | 39× less<br>(5,880 → 151&nbsp;KB) | 16× less<br>(3,002 → 193&nbsp;KB) |
+| Cold boot Δ / isolate | 28× faster<br>(21.2 → 0.77&nbsp;ms) | 1.8× faster<br>(1.30 → 0.71&nbsp;ms) | 23× faster<br>(19.9 → 0.88&nbsp;ms) | 75× faster<br>(27.6 → 0.37&nbsp;ms) | 10× faster<br>(7.66 → 0.76&nbsp;ms) |
+| `JSON.parse` + validate (16 mixed valid) | 2.8× faster<br>(2,227 → 798&nbsp;ns) | 2.1× faster<br>(1,468 → 688&nbsp;ns) | 2.0× faster<br>(1,578 → 786&nbsp;ns) | 5.8× faster<br>(5,055 → 870&nbsp;ns) | 12× faster<br>(10,981 → 922&nbsp;ns) |
+| Validate only (16 mixed valid) | 9.1× faster<br>(1,699 → 186&nbsp;ns) | 5.4× faster<br>(926 → 172&nbsp;ns) | 4.7× faster<br>(977 → 210&nbsp;ns) | 20× faster<br>(4,108 → 211&nbsp;ns) | 44× faster<br>(9,480 → 216&nbsp;ns) |
+| `JSON.parse` + reject (16 mixed invalid) | 5.1× faster<br>(3,137 → 613&nbsp;ns) | 2.5× faster<br>(1,457 → 591&nbsp;ns) | 1.7× faster<br>(1,110 → 641&nbsp;ns) | 2.1× faster<br>(9,225 → 4,379&nbsp;ns) | 27× faster<br>(22,633 → 827&nbsp;ns) |
+| Validate reject (16 mixed invalid) | 11× faster<br>(2,625 → 241&nbsp;ns) | 8.2× faster<br>(977 → 120&nbsp;ns) | 4.0× faster<br>(579 → 145&nbsp;ns) | 2.2× faster<br>(7,905 → 3,574&nbsp;ns) | 116× faster<br>(18,243 → 157&nbsp;ns) |
 
-<sub>Before → after adding <code>turboschema()</code>, measured in native Cloudflare <code>workerd</code> V8 on a 3-variant WebSocket union (<code>bun run bench:workerd</code>). Heap deltas via V8 CDP <code>Runtime.getHeapUsage</code> vs empty Worker; RSS via 16-isolate median boot. Also compiles plain TypeScript types via Typia with zero <code>ts-patch</code> (2.25&nbsp;KB gz, +16.1&nbsp;KB cold heap, 14.7&nbsp;ns validate, zero <code>eval</code>). † Yup v1 has no discriminated union; measured on the nested strict <code>patch[3]</code> object (<code>isValidSync</code>). ‡ ArkType's JIT uses <code>new Function()</code> and falls back to interpreted mode under <code>workerd</code> CSP; <code>turboschema</code> compiles it AOT with zero <code>eval</code>.</sub>
+<sub>Exact same 12-schema Worker + Durable Object TypeScript source before → after adding <code>turboschemaEsbuild()</code> in zero-code-change auto mode, measured in native Cloudflare <code>workerd</code> V8 across 16 mixed valid &amp; 16 mixed invalid payloads (<code>bun run bench:workerd</code>, raw provenance in <code>bench/results/workerd.json</code>). Heap deltas via V8 CDP <code>Runtime.getHeapUsage</code> vs empty Worker; OS RSS &amp; cold boot via 16-isolate median. Also compiles plain TypeScript types via Typia with zero <code>ts-patch</code> on the same 12 schemas (6.42&nbsp;KB gz, +103.8&nbsp;KB cold heap, +134&nbsp;KB RSS, 854&nbsp;ns JSON+validate / 196&nbsp;ns validate, zero <code>eval</code>). † ArkType's JIT uses <code>new Function()</code> and falls back to interpreted mode under <code>workerd</code> CSP; <code>turboschema</code> compiles it AOT with zero <code>eval</code>.</sub>
 
 ## 1-line setup
 

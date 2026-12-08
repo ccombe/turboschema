@@ -351,6 +351,9 @@ h3 a:hover {
 .better {
   color: #8f6408;
 }
+.tradeoff {
+  color: var(--muted);
+}
 .pair-block + .pair-block {
   margin-top: 7px;
 }

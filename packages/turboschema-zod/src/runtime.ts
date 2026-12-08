@@ -20,6 +20,7 @@ export {
   _isPlainObject,
   _mergeValues,
   _prop,
+  _safeError,
   _str,
   type CompiledJsonParser,
   type CompiledParser,

@@ -87,7 +87,8 @@ export async function runCli(argv: ReadonlyArray<string>): Promise<void> {
     process.stderr.write(
       "Usage: turboschema build <entry> --outfile <out.mjs> [--minify] [--external <pkg>]\n",
     );
-    process.exit(1);
+    process.exitCode = 1;
+    return;
   }
   const { bytes, outfile } = await runBuild(parsed);
   process.stdout.write(`[turboschema] built ${outfile} (${bytes} bytes)\n`);

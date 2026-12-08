@@ -51,6 +51,21 @@ export class TurboSchemaError extends Error {
 }
 
 /**
+ * Lightweight TurboSchemaError constructor for non-throwing safeParse() paths:
+ * preserves `instanceof TurboSchemaError` and `instanceof Error` without paying
+ * V8's ~2 us stack-trace capture cost on every rejected payload.
+ */
+export function _safeError(path: string, reason: string): TurboSchemaError {
+  return Object.assign(Object.create(TurboSchemaError.prototype), {
+    name: "TurboSchemaError",
+    message: `${path}: ${reason}`,
+    path,
+    reason,
+    issues: [{ path, message: reason }],
+  });
+}
+
+/**
  * Wraps any CompiledParser<T> into a CompiledJsonParser<T> (JSON.parse + validate).
  * Shared by dev-mode frontend wrappers (zod, valibot, arktype, etc.).
  */

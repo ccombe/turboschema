@@ -9,6 +9,7 @@ export function BenchmarkChart({ view }: { view: MetricView }) {
       </figcaption>
       {view.rows.map((row) => {
         const single = row.pairs.length === 1;
+        const isBetter = row.pairs.every((p) => p.turbo <= p.native);
         const summary = single
           ? formatRatio(row.pairs[0].native, row.pairs[0].turbo, row.pairs[0].verb)
           : row.pairs
@@ -22,18 +23,20 @@ export function BenchmarkChart({ view }: { view: MetricView }) {
                 <a href={row.url}>{row.name}</a>
                 {row.note && <small className="lib-note">{row.note}</small>}
               </h3>
-              <span className="better">{summary}</span>
+              <span className={isBetter ? "better" : "tradeoff"}>{summary}</span>
             </div>
             <div className={single ? "bars" : "bars multi"}>
               {row.pairs.map((pair) => {
-                const turboPct = Math.max(1.5, (pair.turbo / pair.native) * 100);
+                const max = Math.max(pair.native, pair.turbo);
+                const nativePct = Math.max(1.5, (pair.native / max) * 100);
+                const turboPct = Math.max(1.5, (pair.turbo / max) * 100);
                 const prefix = single ? "" : `${pair.label} · `;
                 return (
                   <div className="pair-block" key={pair.label}>
                     <div className="bar-row">
                       <code>{`${prefix}native`}</code>
                       <div className="bar-track">
-                        <div className="bar native" style={{ width: "100%" }} />
+                        <div className="bar native" style={{ width: `${nativePct}%` }} />
                       </div>
                       <span>{formatValue(pair.native, pair.unit)}</span>
                     </div>
@@ -52,7 +55,7 @@ export function BenchmarkChart({ view }: { view: MetricView }) {
         );
       })}
       <p className="typia-note">
-        Also compiles plain TypeScript types via Typia with zero <code>ts-patch</code> — 2.44 KB gz, +16.1 KB heap, 21.6 ns validate, zero <code>eval</code>.
+        Also compiles plain TypeScript types via Typia with zero <code>ts-patch</code> on the same 12 schemas — 6.42 KB gz, +104 KB heap, 196 ns validate (854 ns with JSON.parse).
       </p>
     </figure>
   );

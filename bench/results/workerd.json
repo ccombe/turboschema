@@ -1,0 +1,258 @@
+{
+  "generatedAt": "2026-12-08T18:30:01.099Z",
+  "gitSha": "ca83c18",
+  "workerdVersion": "workerd 2026-11-02",
+  "host": {
+    "platform": "darwin",
+    "arch": "arm64",
+    "cpu": "Apple M4 Pro",
+    "cores": 12
+  },
+  "workload": {
+    "schemaCount": 12,
+    "validPayloads": 16,
+    "invalidPayloads": 16,
+    "isolateReplicas": 16,
+    "startupRuns": 3,
+    "mode": "zero-code-change auto mode (identical source before & after turboschemaEsbuild)"
+  },
+  "emptyBaseline": {
+    "coldHeapKb": 782.1,
+    "warmHeapKb": 782.1,
+    "footprint16Kb": 64224,
+    "boot16Ms": 69.1
+  },
+  "targets": [
+    {
+      "id": "zod",
+      "label": "zod v4",
+      "library": "zod",
+      "compiled": false,
+      "bundleMinKb": 451.83,
+      "bundleGzipKb": 94.43,
+      "strippedLib": false,
+      "hasEval": false,
+      "coldHeapDeltaKb": 2302.8,
+      "warmHeapDeltaKb": 2415.5,
+      "rssDeltaPerIsolateKb": 7259,
+      "boot16Ms": 408,
+      "bootDeltaPerIsolateMs": 21.18,
+      "nsPerOp": {
+        "jsonValid": 2226.8,
+        "validateValid": 1698.5,
+        "jsonInvalid": 3137.3,
+        "validateInvalid": 2624.8
+      }
+    },
+    {
+      "id": "tsZod",
+      "label": "zod + turboschema",
+      "library": "zod",
+      "compiled": true,
+      "bundleMinKb": 36.09,
+      "bundleGzipKb": 7.26,
+      "strippedLib": true,
+      "hasEval": false,
+      "coldHeapDeltaKb": 107.5,
+      "warmHeapDeltaKb": 815.6,
+      "rssDeltaPerIsolateKb": 142,
+      "boot16Ms": 81.5,
+      "bootDeltaPerIsolateMs": 0.77,
+      "nsPerOp": {
+        "jsonValid": 798.3,
+        "validateValid": 186.1,
+        "jsonInvalid": 613.1,
+        "validateInvalid": 240.8
+      }
+    },
+    {
+      "id": "valibot",
+      "label": "valibot v1.6",
+      "library": "valibot",
+      "compiled": false,
+      "bundleMinKb": 14.88,
+      "bundleGzipKb": 4.96,
+      "strippedLib": false,
+      "hasEval": false,
+      "coldHeapDeltaKb": 254.5,
+      "warmHeapDeltaKb": 971,
+      "rssDeltaPerIsolateKb": 374,
+      "boot16Ms": 89.9,
+      "bootDeltaPerIsolateMs": 1.3,
+      "nsPerOp": {
+        "jsonValid": 1467.6,
+        "validateValid": 925.8,
+        "jsonInvalid": 1457.4,
+        "validateInvalid": 976.5
+      }
+    },
+    {
+      "id": "tsValibot",
+      "label": "valibot + turboschema",
+      "library": "valibot",
+      "compiled": true,
+      "bundleMinKb": 35.19,
+      "bundleGzipKb": 6.85,
+      "strippedLib": true,
+      "hasEval": false,
+      "coldHeapDeltaKb": 105.6,
+      "warmHeapDeltaKb": 774.1,
+      "rssDeltaPerIsolateKb": 149,
+      "boot16Ms": 80.5,
+      "bootDeltaPerIsolateMs": 0.71,
+      "nsPerOp": {
+        "jsonValid": 687.7,
+        "validateValid": 172.4,
+        "jsonInvalid": 590.8,
+        "validateInvalid": 119.7
+      }
+    },
+    {
+      "id": "arktype",
+      "label": "arktype v3",
+      "library": "arktype",
+      "compiled": false,
+      "bundleMinKb": 368.3,
+      "bundleGzipKb": 123.53,
+      "strippedLib": false,
+      "hasEval": true,
+      "coldHeapDeltaKb": 1444.2,
+      "warmHeapDeltaKb": 4506.1,
+      "rssDeltaPerIsolateKb": 5685,
+      "boot16Ms": 387.2,
+      "bootDeltaPerIsolateMs": 19.88,
+      "nsPerOp": {
+        "jsonValid": 1577.5,
+        "validateValid": 976.5,
+        "jsonInvalid": 1110,
+        "validateInvalid": 578.6
+      }
+    },
+    {
+      "id": "tsArktype",
+      "label": "arktype + turboschema",
+      "library": "arktype",
+      "compiled": true,
+      "bundleMinKb": 33.56,
+      "bundleGzipKb": 6.39,
+      "strippedLib": true,
+      "hasEval": false,
+      "coldHeapDeltaKb": 114.6,
+      "warmHeapDeltaKb": 589.5,
+      "rssDeltaPerIsolateKb": 343,
+      "boot16Ms": 83.3,
+      "bootDeltaPerIsolateMs": 0.88,
+      "nsPerOp": {
+        "jsonValid": 786,
+        "validateValid": 209.8,
+        "jsonInvalid": 641.4,
+        "validateInvalid": 145.3
+      }
+    },
+    {
+      "id": "effect",
+      "label": "effect v3",
+      "library": "effect",
+      "compiled": false,
+      "bundleMinKb": 182.63,
+      "bundleGzipKb": 58.5,
+      "strippedLib": false,
+      "hasEval": true,
+      "coldHeapDeltaKb": 2067.8,
+      "warmHeapDeltaKb": 2403.8,
+      "rssDeltaPerIsolateKb": 5880,
+      "boot16Ms": 511.2,
+      "bootDeltaPerIsolateMs": 27.63,
+      "nsPerOp": {
+        "jsonValid": 5054.8,
+        "validateValid": 4108.4,
+        "jsonInvalid": 9224.5,
+        "validateInvalid": 7905.4
+      }
+    },
+    {
+      "id": "tsEffect",
+      "label": "effect + turboschema",
+      "library": "effect",
+      "compiled": true,
+      "bundleMinKb": 36.5,
+      "bundleGzipKb": 7,
+      "strippedLib": true,
+      "hasEval": false,
+      "coldHeapDeltaKb": 109.6,
+      "warmHeapDeltaKb": 619.8,
+      "rssDeltaPerIsolateKb": 151,
+      "boot16Ms": 75.1,
+      "bootDeltaPerIsolateMs": 0.37,
+      "nsPerOp": {
+        "jsonValid": 869.5,
+        "validateValid": 211.1,
+        "jsonInvalid": 4378.9,
+        "validateInvalid": 3574.2
+      }
+    },
+    {
+      "id": "yup",
+      "label": "yup v1.7",
+      "library": "yup",
+      "compiled": false,
+      "bundleMinKb": 50.36,
+      "bundleGzipKb": 15.96,
+      "strippedLib": false,
+      "hasEval": false,
+      "coldHeapDeltaKb": 479.6,
+      "warmHeapDeltaKb": 1560.4,
+      "rssDeltaPerIsolateKb": 3002,
+      "boot16Ms": 191.6,
+      "bootDeltaPerIsolateMs": 7.66,
+      "nsPerOp": {
+        "jsonValid": 10981,
+        "validateValid": 9479.5,
+        "jsonInvalid": 22632.5,
+        "validateInvalid": 18242.5
+      }
+    },
+    {
+      "id": "tsYup",
+      "label": "yup + turboschema",
+      "library": "yup",
+      "compiled": true,
+      "bundleMinKb": 41.47,
+      "bundleGzipKb": 7.25,
+      "strippedLib": true,
+      "hasEval": false,
+      "coldHeapDeltaKb": 140.3,
+      "warmHeapDeltaKb": 765.4,
+      "rssDeltaPerIsolateKb": 193,
+      "boot16Ms": 81.3,
+      "bootDeltaPerIsolateMs": 0.76,
+      "nsPerOp": {
+        "jsonValid": 921.5,
+        "validateValid": 215.5,
+        "jsonInvalid": 826.8,
+        "validateInvalid": 156.9
+      }
+    },
+    {
+      "id": "tsTypia",
+      "label": "typia + turboschema",
+      "library": "typia",
+      "compiled": true,
+      "bundleMinKb": 32.41,
+      "bundleGzipKb": 6.42,
+      "strippedLib": true,
+      "hasEval": false,
+      "coldHeapDeltaKb": 103.8,
+      "warmHeapDeltaKb": 914.1,
+      "rssDeltaPerIsolateKb": 134,
+      "boot16Ms": 77.8,
+      "bootDeltaPerIsolateMs": 0.54,
+      "nsPerOp": {
+        "jsonValid": 854.4,
+        "validateValid": 195.5,
+        "jsonInvalid": 824.7,
+        "validateInvalid": 277.1
+      }
+    }
+  ]
+}

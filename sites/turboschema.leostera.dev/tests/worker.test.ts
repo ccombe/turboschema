@@ -33,9 +33,15 @@ describe("turboschema.leostera.dev worker", () => {
       for (const row of view.rows) {
         expect(row.pairs.length).toBeGreaterThan(0);
         for (const pair of row.pairs) {
-          expect(pair.native).toBeGreaterThan(pair.turbo);
+          expect(pair.native).toBeGreaterThan(0);
+          expect(pair.turbo).toBeGreaterThan(0);
           expect(formatValue(pair.turbo, pair.unit)).toMatch(/(KB|ns)$/);
-          expect(formatRatio(pair.native, pair.turbo, pair.verb)).toContain(pair.verb);
+          const ratioText = formatRatio(pair.native, pair.turbo, pair.verb);
+          if (pair.turbo <= pair.native) {
+            expect(ratioText).toContain(pair.verb);
+          } else {
+            expect(ratioText).toMatch(/(larger|more|slower)$/);
+          }
         }
       }
     }

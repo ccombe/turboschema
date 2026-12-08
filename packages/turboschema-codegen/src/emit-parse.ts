@@ -1480,6 +1480,9 @@ class ParseEmitter {
     if (resultStyle === "arktype" && kind !== "json") {
       this.runtimeImports.add("ArkTypeErrors");
     }
+    if (resultStyle === "zod" && kind !== "json") {
+      this.runtimeImports.add("_safeError");
+    }
 
     const header: string[] = [
       `import { ${Array.from(this.runtimeImports).sort((a, b) => a.localeCompare(b)).join(", ")} } from ${jsString(runtimeSpecifier)};`,
@@ -1598,7 +1601,7 @@ export function safeParse(v) {
   const _r = ${rootCall}(v);
   ${
     resultStyle === "zod"
-      ? `return _r === _ERR ? { success: false, error: new TurboSchemaError("$" + _errPath, _errMsg) } : { success: true, data: _r };`
+      ? `return _r === _ERR ? { success: false, error: _safeError("$" + _errPath, _errMsg) } : { success: true, data: _r };`
       : resultStyle === "valibot"
         ? `return _r === _ERR ? { success: false, issues: [{ path: "$" + _errPath, message: _errMsg }] } : { success: true, output: _r };`
         : resultStyle === "typia"
