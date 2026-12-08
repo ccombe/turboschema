@@ -198,6 +198,8 @@ export type IRNode =
       readonly omitUndefinedProps?: boolean;
       /** When true, validates in-place and returns the exact input reference without stripping/cloning (Typia semantics). */
       readonly preserveRef?: boolean;
+      /** When true, preserves input object identity/prototype/kind (Array, Date, Function, null-proto, inherited/non-enum props) on unchanged outputs, validates declared/undeclared `"__proto__"`, and clones lazily via `_arkClone` on mutation/delete (ArkType semantics). */
+      readonly preserveObjectIdentity?: boolean;
     }
   | {
       readonly kind: "array";
@@ -205,6 +207,8 @@ export type IRNode =
       readonly checks: ReadonlyArray<LengthCheckIR>;
       /** When true, validates in-place and returns the exact input reference without densifying sparse arrays (Typia semantics). */
       readonly preserveRef?: boolean;
+      /** When true, sparse array holes are preserved rather than materialized to own undefined slots (ArkType semantics). */
+      readonly preserveHoles?: boolean;
     }
   | {
       readonly kind: "tuple";
@@ -219,6 +223,8 @@ export type IRNode =
       readonly explicitOptionalOnly?: boolean;
       /** When true, validates in-place and returns the exact input reference (Typia semantics). */
       readonly preserveRef?: boolean;
+      /** When true, sparse array holes are preserved and required prefix elements never allow shorter arrays (ArkType semantics). */
+      readonly preserveHoles?: boolean;
     }
   | {
       readonly kind: "record";
@@ -279,6 +285,8 @@ export type IRNode =
       readonly value: ConstExprIR;
       /** When true, only missing keys trigger the default; explicit undefined is validated against inner (ArkType / Effect exact default). */
       readonly exact?: boolean;
+      /** When true with `exact: true`, passes the default value through `inner` at runtime (ArkType default morph/validation semantics). */
+      readonly parseDefault?: boolean;
       /** When true, explicit null also triggers the default (Effect optionalWith({ nullable: true, default })). */
       readonly nullAsDefault?: boolean;
     }
@@ -679,7 +687,7 @@ export function computeMutates(
           !n.preserveRef &&
           (n.mode.kind === "strip" ||
             n.omitUndefinedProps === true ||
-            n.properties.some((p) => p.key === "__proto__"))
+            (!n.preserveObjectIdentity && n.properties.some((p) => p.key === "__proto__")))
         ) {
           mutates[i] = true;
         }

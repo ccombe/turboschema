@@ -10,6 +10,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { type } from "arktype";
 import * as Schema from "effect/Schema";
 import * as esbuild from "esbuild";
 import fc from "fast-check";
@@ -20,6 +21,11 @@ import { compileEffectToCode } from "@turboschema/effect/extractor";
 import { TurboSchemaCompileError } from "@turboschema/ir";
 import { transformSource } from "@turboschema/transform";
 import { compileValibotToCode } from "@turboschema/valibot/extractor";
+import {
+  runArkTypeAutoBundleFuzzCampaign,
+  runArkTypeFuzzCampaign,
+  verifyArkTypeSchemaCase,
+} from "./arktype.ts";
 import { runAutoModeFuzzCampaign } from "./auto.ts";
 import {
   runEffectBundledAutoFuzz,
@@ -202,6 +208,31 @@ describe("zod-opt randomized differential fuzzer", () => {
     const failures = await runEffectBundledAutoFuzz(20260409);
     expect(failures).toEqual([]);
   }, 90_000);
+
+  test("random ArkType v3 schemas (depth 2) match live ArkType v3 across parser, apply, allows, json, and stringify", async () => {
+    const failures = await runArkTypeFuzzCampaign({
+      schemaCount: 60,
+      inputsPerSchema: 40,
+      seed: 20260410,
+      maxDepth: 2,
+    });
+    expect(failures).toEqual([]);
+  }, 60_000);
+
+  test("deep nested random ArkType v3 schemas (depth 3) match live ArkType v3", async () => {
+    const failures = await runArkTypeFuzzCampaign({
+      schemaCount: 30,
+      inputsPerSchema: 30,
+      seed: 20260411,
+      maxDepth: 3,
+    });
+    expect(failures).toEqual([]);
+  }, 60_000);
+
+  test("esbuild-bundled zero-code-change ArkType v3 auto-mode matches live ArkType v3 with 0 arktype bytes and 0 eval/Function", async () => {
+    const failures = await runArkTypeAutoBundleFuzzCampaign();
+    expect(failures).toEqual([]);
+  }, 60_000);
 
   test("random @turboschema/typia TypeScript types (depth 2) match official typia predicates across is/assert/validate/equals/json/stringify + esbuild bundle", async () => {
     const failures = await runTypiaFuzzCampaign({
@@ -889,6 +920,221 @@ describe("zod-opt regression tests for fuzz-discovered bugs", () => {
     expect(() =>
       compileEffectToCode(Schema.Struct(protoTrFields), { target: "parser" }),
     ).toThrow(TurboSchemaCompileError);
+  });
+
+  test("ArkType v3 regressions: identity-preserving objects, __proto__, morph defaults, tuple bounds, sparse holes, stringify edge cases", async () => {
+    const protoOwnNum = Object.defineProperty({}, "__proto__", {
+      value: 42,
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+    const protoOwnStr = Object.defineProperty({}, "__proto__", {
+      value: "bad",
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+    const nonEnumA: Record<string, unknown> = {};
+    Object.defineProperty(nonEnumA, "a", {
+      value: "hi",
+      enumerable: false,
+      configurable: true,
+      writable: true,
+    });
+    const nonEnumAExtra: Record<string, unknown> = { extra: 1 };
+    Object.defineProperty(nonEnumAExtra, "a", {
+      value: "hi",
+      enumerable: false,
+      configurable: true,
+      writable: true,
+    });
+    const inheritedA: Record<string, unknown> = Object.create({ a: "inh" });
+    const inheritedAExtra: Record<string, unknown> = Object.assign(Object.create({ a: "inh" }), {
+      extra: 1,
+    });
+    const sparse2 = new Array<unknown>(2);
+    sparse2[0] = "a";
+    const sparse3 = new Array<unknown>(3);
+    sparse3[0] = "  a  ";
+    sparse3[2] = "  c  ";
+
+    const declaredProtoStrict = type.raw(
+      Object.defineProperty({ "+": "reject" }, "__proto__", {
+        value: type("number"),
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      }),
+    );
+    const declaredProtoDelete = type.raw(
+      Object.defineProperty({ "+": "delete" }, "__proto__", {
+        value: type("number"),
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      }),
+    );
+
+    const cases: Array<[string, type.Any, unknown[]]> = [
+      [
+        "identity preservation on object / reject / delete / Record across Array, Date, Function, Map, Set, RegExp",
+        type("object"),
+        [[], [1, 2], new Date(0), () => 1, new Map([["a", 1]]), new Set([1]), /abc/i, Object.create(null)],
+      ],
+      [
+        "strict empty object preserves Array/Date/Function & rejects own __proto__",
+        type({ "+": "reject" }),
+        [[], new Date(0), () => 1, {}, { extra: 1 }, protoOwnNum],
+      ],
+      [
+        "delete mode preserves Array/Date/Function, deletes extra/array indices, handles inherited & non-enum own props",
+        type({ "+": "delete", a: "string" }),
+        [
+          { a: "hi", extra: 1 },
+          { a: "hi" },
+          inheritedA,
+          inheritedAExtra,
+          nonEnumA,
+          nonEnumAExtra,
+          Object.assign([1, 2], { a: "hi" }),
+          protoOwnNum,
+        ],
+      ],
+      [
+        "Record validates own __proto__ and preserves Array/Date/Function",
+        type.Record("string", "number"),
+        [[], new Date(0), () => 1, { a: 1 }, protoOwnNum, protoOwnStr],
+      ],
+      [
+        "declared __proto__ in strict and delete modes",
+        declaredProtoStrict,
+        [{}, Object.create(null), protoOwnNum, protoOwnStr],
+      ],
+      [
+        "declared __proto__ in delete mode preserves own __proto__ and strips extras",
+        declaredProtoDelete,
+        [
+          Object.defineProperty({ extra: 1 }, "__proto__", {
+            value: 42,
+            enumerable: true,
+            configurable: true,
+            writable: true,
+          }),
+          {},
+          Object.create(null),
+        ],
+      ],
+      [
+        "exact defaults run morphs and post-morph checks, and clone Map/Set/RegExp/Date/Function cleanly",
+        type({
+          a: type("string.trim").to("string >= 2").default("  hi  "),
+          b: type("string.lower").default("ABC"),
+        }),
+        [
+          {},
+          Object.create(null),
+          { a: "  ok  ", b: "XYZ" },
+          { a: undefined },
+          new Map([["k", 1]]),
+          new Set([1]),
+          /abc/i,
+          new Date(0),
+          () => 1,
+        ],
+      ],
+      [
+        "exact default failing post-morph bound rejects missing key",
+        type({ a: type("string.trim").to("string >= 5").default("  hi  ") }),
+        [{}, { a: "  hello  " }, { a: "  hi  " }],
+      ],
+      [
+        "tuple length checks with optional items and no rest",
+        type(["string", "number?", "boolean?"]).atLeastLength(2).atMostLength(2),
+        [["a"], ["a", 1], ["a", 1, true], ["a", undefined]],
+      ],
+      [
+        "sparse array holes preserved on arrays & tuples; required undefined prefix rejects []",
+        type(["string", "undefined?"]),
+        [["a"], ["a", undefined], sparse2, []],
+      ],
+      [
+        "rest tuple with required undefined prefix rejects empty array",
+        type(["undefined", "...", "number[]"]),
+        [[], [undefined], [undefined, 1, 2]],
+      ],
+      [
+        "sparse array holes preserved even when sibling elements morph",
+        type("string.trim | undefined").array(),
+        [sparse3, ["  a  ", undefined, "  b  "]],
+      ],
+      [
+        "stringify handles non-enumerable own props and function-accepting object props/elements",
+        type({ "+": "reject", tag: '"x"', payload: "object" }),
+        [
+          { tag: "x", payload: () => 1 },
+          { tag: "x", payload: [] },
+          { tag: "x", payload: new Date(0) },
+          Object.defineProperty({ payload: {} }, "tag", {
+            value: "x",
+            enumerable: false,
+            configurable: true,
+            writable: true,
+          }),
+        ],
+      ],
+      [
+        "stringify handles array of function-accepting object values",
+        type("object[]"),
+        [[new Date(0), () => 1, []]],
+      ],
+      [
+        "index signature [string] validates declared own enumerable keys as well as undeclared keys",
+        type({ "[string]": "string", "a?": "string | number" }),
+        [{}, { a: "ok" }, { a: 1 }, { a: "ok", b: "yes" }, { a: "ok", b: 2 }, nonEnumA],
+      ],
+      [
+        "index signature morph applies to declared own enumerable keys too",
+        type({ "[string]": "string.trim", a: "string" }),
+        [{ a: "  hi  ", b: "  x  " }, { a: "ok" }],
+      ],
+      [
+        "nested delete-mode child on non-enumerable outer prop clones plain object matching ArkType",
+        type({
+          child: type({ "+": "delete", kind: '"a"', val: "number" }),
+        }),
+        [
+          Object.defineProperty({ extra: 1 }, "child", {
+            value: { kind: "a", val: 42 },
+            enumerable: false,
+            configurable: true,
+            writable: true,
+          }),
+          Object.defineProperty({ extra: 1 }, "child", {
+            value: Object.assign(Object.create(null), { kind: "a", val: 42 }),
+            enumerable: false,
+            configurable: true,
+            writable: true,
+          }),
+        ],
+      ],
+      [
+        "delete-mode plain object with morphing Object.prototype key (valueOf) matches ArkType",
+        type({
+          "+": "delete",
+          valueOf: type.Record("string", "string.trim"),
+        }),
+        [{}, { extra: 1 }, Object.create({ valueOf: () => 1 }), Object.create(null)],
+      ],
+    ];
+
+    for (const [desc, schema, inputs] of cases) {
+      const failure = await verifyArkTypeSchemaCase(
+        { description: desc, schema, sampleArb: fc.constant(null) },
+        inputs,
+      );
+      expect(failure).toBeNull();
+    }
   });
 });
 

@@ -421,6 +421,7 @@ export function extractArkTypeIR(schema: unknown): CompiledIR {
             inner: valId,
             value: serialized,
             exact: true,
+            parseDefault: true,
           });
           properties.push({ key, schema: defId });
         } else {
@@ -491,6 +492,7 @@ export function extractArkTypeIR(schema: unknown): CompiledIR {
       acceptsArray: true,
       acceptsFunction: true,
       ownKeysOnly: true,
+      preserveObjectIdentity: true,
     };
   }
 
@@ -502,6 +504,7 @@ export function extractArkTypeIR(schema: unknown): CompiledIR {
         kind: "array",
         element: alloc({ kind: "unknown" }),
         checks: lengthChecks,
+        preserveHoles: true,
       };
     }
 
@@ -525,6 +528,7 @@ export function extractArkTypeIR(schema: unknown): CompiledIR {
         kind: "array",
         element: alloc({ kind: "unknown" }),
         checks: lengthChecks,
+        preserveHoles: true,
       };
     }
 
@@ -544,9 +548,16 @@ export function extractArkTypeIR(schema: unknown): CompiledIR {
           kind: "array",
           element: visit(variadic, `${path}[]`),
           checks: lengthChecks,
+          preserveHoles: true,
         };
       }
-      return { kind: "tuple", items: [], rest: null };
+      return {
+        kind: "tuple",
+        items: [],
+        rest: null,
+        ...(lengthChecks.length > 0 ? { checks: lengthChecks } : {}),
+        preserveHoles: true,
+      };
     }
 
     const items: NodeId[] = [];
@@ -560,10 +571,13 @@ export function extractArkTypeIR(schema: unknown): CompiledIR {
     }
     const rest = variadic !== undefined ? visit(variadic, `${path}[...]`) : null;
 
-    if (rest !== null && lengthChecks.length > 0) {
-      return { kind: "tuple", items, rest, checks: lengthChecks };
-    }
-    return { kind: "tuple", items, rest };
+    return {
+      kind: "tuple",
+      items,
+      rest,
+      ...(lengthChecks.length > 0 ? { checks: lengthChecks } : {}),
+      preserveHoles: true,
+    };
   }
 
   function buildIntersectionNode(inner: Record<string, unknown>, path: string): IRNode {
@@ -606,6 +620,7 @@ export function extractArkTypeIR(schema: unknown): CompiledIR {
           acceptsArray: true,
           acceptsFunction: true,
           ownKeysOnly: true,
+          preserveObjectIdentity: true,
         };
       }
       return buildObjectNode(structNode.inner, path);
@@ -784,6 +799,7 @@ export function extractArkTypeIR(schema: unknown): CompiledIR {
               acceptsArray: true,
               acceptsFunction: true,
               ownKeysOnly: true,
+              preserveObjectIdentity: true,
             };
           default:
             fail(path, `unsupported ArkType domain '${String(d)}'`);
@@ -805,7 +821,7 @@ export function extractArkTypeIR(schema: unknown): CompiledIR {
         const proto = node.inner.proto;
         if (proto === Date) return { kind: "date", coerce: false, checks: [] };
         if (proto === Array) {
-          return { kind: "array", element: alloc({ kind: "unknown" }), checks: [] };
+          return { kind: "array", element: alloc({ kind: "unknown" }), checks: [], preserveHoles: true };
         }
         if (proto === Set) {
           return { kind: "set", value: alloc({ kind: "unknown" }), checks: [] };

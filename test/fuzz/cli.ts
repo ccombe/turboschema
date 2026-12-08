@@ -2,9 +2,10 @@
  * Deep differential fuzzing runner (`bun run fuzz`).
  *
  * Usage:
- *   bun run fuzz [--schemas=500] [--inputs=80] [--depth=3] [--seed=12345] [--zod-only|--valibot-only|--effect-only|--typia-only]
+ *   bun run fuzz [--schemas=500] [--inputs=80] [--depth=3] [--seed=12345] [--zod-only|--valibot-only|--effect-only|--typia-only|--arktype-only]
  */
 
+import { runArkTypeAutoBundleFuzzCampaign, runArkTypeFuzzCampaign } from "./arktype.ts";
 import { runEffectFuzzCampaign } from "./effect.ts";
 import { runFuzzCampaign, type FuzzFailure } from "./lib.ts";
 import { runTypiaFuzzCampaign } from "./typia.ts";
@@ -25,7 +26,8 @@ const zodOnly = process.argv.includes("--zod-only");
 const valibotOnly = process.argv.includes("--valibot-only");
 const effectOnly = process.argv.includes("--effect-only");
 const typiaOnly = process.argv.includes("--typia-only");
-const runAll = !zodOnly && !valibotOnly && !effectOnly && !typiaOnly;
+const arktypeOnly = process.argv.includes("--arktype-only");
+const runAll = !zodOnly && !valibotOnly && !effectOnly && !typiaOnly && !arktypeOnly;
 
 function reportFailures(label: string, failures: ReadonlyArray<FuzzFailure>): void {
   console.error(`[turboschema fuzz] FAIL (${label}): ${failures.length} / ${schemaCount} schemas failed (seed=${seed}):`);
@@ -125,6 +127,43 @@ if (runAll || typiaOnly) {
   } else {
     totalFailures += typiaFailures.length;
     reportFailures("@turboschema/typia", typiaFailures);
+  }
+}
+
+if (runAll || arktypeOnly) {
+  console.log(
+    `[turboschema fuzz] running ${schemaCount} random ArkType v3 schemas (depth<=${maxDepth}) x ${inputsPerSchema} sampled + adversarial inputs (seed=${seed})...`,
+  );
+  const t0 = performance.now();
+  const arkFailures = await runArkTypeFuzzCampaign({
+    schemaCount,
+    inputsPerSchema,
+    maxDepth,
+    seed,
+  });
+  const elapsedMs = (performance.now() - t0).toFixed(0);
+  if (arkFailures.length === 0) {
+    console.log(
+      `[turboschema fuzz] PASS (ArkType v3): ${schemaCount} schemas verified with 0 failures in ${elapsedMs}ms (seed=${seed}).`,
+    );
+  } else {
+    totalFailures += arkFailures.length;
+    reportFailures("ArkType v3", arkFailures);
+  }
+
+  const autoT0 = performance.now();
+  const autoFailures = await runArkTypeAutoBundleFuzzCampaign();
+  const autoMs = (performance.now() - autoT0).toFixed(0);
+  if (autoFailures.length === 0) {
+    console.log(
+      `[turboschema fuzz] PASS (ArkType v3 esbuild auto-mode bundle): 0 failures in ${autoMs}ms.`,
+    );
+  } else {
+    totalFailures += autoFailures.length;
+    console.error(`[turboschema fuzz] FAIL (ArkType v3 auto-mode bundle): ${autoFailures.length} failures:`);
+    for (const f of autoFailures) {
+      console.error(`  ${f.caseName}: ${f.detail}`);
+    }
   }
 }
 

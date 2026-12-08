@@ -305,6 +305,80 @@ export function _freeze(input: unknown, value: unknown): unknown {
   return Object.freeze(out);
 }
 
+function copyOwnEnumerableKeys(src: object, dst: object, skipArrayIndices = false): void {
+  for (const key of Object.keys(src)) {
+    if (skipArrayIndices) {
+      const idx = Number(key);
+      if (Number.isInteger(idx) && idx >= 0 && String(idx) === key) continue;
+    }
+    const desc = Object.getOwnPropertyDescriptor(src, key);
+    if (desc && "value" in desc) {
+      if (key === "__proto__") {
+        Object.defineProperty(dst, "__proto__", {
+          value: desc.value,
+          enumerable: true,
+          configurable: true,
+          writable: true,
+        });
+      } else {
+        Object.defineProperty(dst, key, {
+          value: desc.value,
+          enumerable: true,
+          configurable: true,
+          writable: true,
+        });
+      }
+    }
+  }
+}
+
+/**
+ * Shallow-clones an object while preserving its runtime kind (Array, Date, Map, Set, RegExp,
+ * Function, null-proto, custom prototype) and own enumerable keys (including own `"__proto__"`),
+ * matching ArkType's copy-on-write mutation semantics without mutating caller input.
+ */
+export function _arkClone(v: object): object {
+  if (typeof v === "function") {
+    const fn = function (this: unknown, ...args: unknown[]): unknown {
+      return Reflect.apply(v, this, args);
+    };
+    copyOwnEnumerableKeys(v, fn);
+    return fn;
+  }
+  if (Array.isArray(v)) {
+    const out: unknown[] = v.slice();
+    copyOwnEnumerableKeys(v, out, true);
+    return out;
+  }
+  if (v instanceof Date) {
+    const out = new Date(v.getTime());
+    copyOwnEnumerableKeys(v, out);
+    return out;
+  }
+  if (v instanceof Map) {
+    const out = new Map<unknown, unknown>(v);
+    copyOwnEnumerableKeys(v, out);
+    return out;
+  }
+  if (v instanceof Set) {
+    const out = new Set<unknown>(v);
+    copyOwnEnumerableKeys(v, out);
+    return out;
+  }
+  if (v instanceof RegExp) {
+    const out = new RegExp(v.source, v.flags);
+    copyOwnEnumerableKeys(v, out);
+    return out;
+  }
+  const proto: unknown = Object.getPrototypeOf(v);
+  const out: Record<PropertyKey, unknown> =
+    proto === Object.prototype
+      ? {}
+      : Object.create(typeof proto === "object" ? proto : null);
+  copyOwnEnumerableKeys(v, out);
+  return out;
+}
+
 /**
  * Matches Zod v4's floatSafeRemainder (4x scaled Number.EPSILON tolerance).
  */

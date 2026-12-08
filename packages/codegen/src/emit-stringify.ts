@@ -104,6 +104,8 @@ function canOmitInObject(
       );
     case "pipe":
       return canOmitInObject(nodes, n.out, visited);
+    case "object":
+      return n.acceptsFunction === true;
     case "union":
       return n.options.some((o) => canOmitInObject(nodes, o, visited));
     case "intersection":
@@ -376,9 +378,22 @@ export function emitStringifierModule(ir: CompiledIR, options: EmitStringifyOpti
         lines.push(`  return ${emitInlineExpr(ir.nodes, node.out, "v", markStr, markCalled)};`);
         break;
       case "object": {
-        if (node.mode.kind === "loose" || node.mode.kind === "catchall") {
+        if (
+          node.mode.kind === "loose" ||
+          node.mode.kind === "catchall" ||
+          (node.preserveObjectIdentity && node.properties.some((p) => p.key === "__proto__"))
+        ) {
           lines.push(`  return JSON.stringify(v);`);
           break;
+        }
+        if (node.preserveObjectIdentity) {
+          lines.push(
+            `  if (typeof v === "function" || Array.isArray(v) || typeof v.toJSON === "function" || Object.getPrototypeOf(v) !== Object.prototype) return JSON.stringify(v);`,
+          );
+        } else if (node.acceptsArray || node.acceptsFunction) {
+          lines.push(
+            `  if (typeof v === "function" || Array.isArray(v) || typeof v.toJSON === "function") return JSON.stringify(v);`,
+          );
         }
         const rawActiveProps = node.preserveRef
           ? node.properties
@@ -389,9 +404,24 @@ export function emitStringifierModule(ir: CompiledIR, options: EmitStringifyOpti
           break;
         }
         const isSafeReq = (p: (typeof activeProps)[number]): boolean =>
-          !canOmitInObject(ir.nodes, p.schema) && !PROTO_KEYS.has(p.key);
-        const allRequiredSafe = activeProps.every(isSafeReq);
+          !node.preserveObjectIdentity && !canOmitInObject(ir.nodes, p.schema) && !PROTO_KEYS.has(p.key);
+        const allRequiredSafe =
+          !node.preserveObjectIdentity && activeProps.every(isSafeReq);
         if (allRequiredSafe) {
+          const exprs: string[] = [];
+          for (let i = 0; i < activeProps.length; i++) {
+            const p = activeProps[i];
+            if (!p) continue;
+            const prefix = (i === 0 ? "{" : ",") + JSON.stringify(p.key) + ":";
+            const valExpr = emitInlineExpr(ir.nodes, p.schema, jsPropAccess("v", p.key), markStr, markCalled);
+            exprs.push(`${jsString(prefix)} + ${valExpr}`);
+          }
+          lines.push(`  return ${exprs.join(" + ")} + "}";`);
+        } else if (node.preserveObjectIdentity && activeProps.every((p) => !canOmitInObject(ir.nodes, p.schema) && !PROTO_KEYS.has(p.key))) {
+          const nonEnumGuard = activeProps
+            .map((p) => `!Object.prototype.propertyIsEnumerable.call(v, ${jsString(p.key)})`)
+            .join(" || ");
+          lines.push(`  if (${nonEnumGuard}) return JSON.stringify(v);`);
           const exprs: string[] = [];
           for (let i = 0; i < activeProps.length; i++) {
             const p = activeProps[i];
@@ -434,11 +464,15 @@ export function emitStringifierModule(ir: CompiledIR, options: EmitStringifyOpti
             const setSep = hasLeading ? "" : ' _sep = ",";';
             const maybeOmit = canOmitInObject(ir.nodes, p.schema);
             const isProto = PROTO_KEYS.has(p.key);
-            if (maybeOmit || isProto) {
+            if (maybeOmit || isProto || node.preserveObjectIdentity) {
               const innerNode = ir.nodes[p.schema];
               const targetId = innerNode?.kind === "optional" ? innerNode.inner : p.schema;
               const valExpr = emitInlineExpr(ir.nodes, targetId, "_fv", markStr, markCalled);
-              const read = isProto ? `Object.hasOwn(v, ${keyLit}) ? ${access} : undefined` : access;
+              const read = node.preserveObjectIdentity
+                ? `Object.prototype.propertyIsEnumerable.call(v, ${keyLit}) ? ${access} : undefined`
+                : isProto
+                  ? `Object.hasOwn(v, ${keyLit}) ? ${access} : undefined`
+                  : access;
               lines.push(`  {`);
               lines.push(`    const _fv = ${read};`);
               lines.push(`    if (_fv !== undefined && typeof _fv !== "function" && typeof _fv !== "symbol") {`);

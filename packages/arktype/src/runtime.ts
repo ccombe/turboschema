@@ -5,6 +5,7 @@ export {
   ValibotOptError,
   ZodOptError,
   _ERR,
+  _arkClone,
   _checkBase64,
   _checkBase64URL,
   _checkCIDRv6,

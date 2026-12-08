@@ -16,6 +16,7 @@ import type {
   PrimitiveLiteral,
   RegexSpec,
 } from "@turboschema/ir";
+import { emitIdentityPreservingObjectBody } from "./emit-parse-ark-object.ts";
 import {
   emitBigIntChecks,
   emitDateChecks,
@@ -442,6 +443,25 @@ class ParseEmitter {
     mut: boolean,
     suppressStrict: boolean,
   ): string[] {
+    if (node.preserveObjectIdentity) {
+      return emitIdentityPreservingObjectBody(
+        {
+          ir: this.ir,
+          callFn: (id) => this.callFn(id),
+          addKeySet: (keys) => this.addKeySet(keys),
+          useProp: () => this.useProp(),
+          useArkClone: () => {
+            this.runtimeImports.add("_arkClone");
+          },
+          tryEmitInlineLeaf: (id, valExpr, indent, propSeg) =>
+            this.tryEmitInlineLeaf(id, valExpr, indent, propSeg),
+        },
+        node,
+        mut,
+        suppressStrict,
+      );
+    }
+
     const objGuard = node.acceptsFunction
       ? `  if ((typeof v !== "object" || v === null) && typeof v !== "function") return _fail("expected object");`
       : node.acceptsArray
@@ -1156,7 +1176,16 @@ class ParseEmitter {
         this.useProp();
         lines.push(`  if (!Array.isArray(v)) return _fail("expected array");`);
         lines.push(...emitLengthChecks(node.checks));
-        if (mut) {
+        if (node.preserveHoles) {
+          lines.push(`  let _out = v;`);
+          lines.push(`  for (let _i = 0, _len = v.length; _i < _len; _i++) {`);
+          lines.push(`    const _el = v[_i];`);
+          lines.push(`    const _r = ${this.callFn(node.element)}(_el);`);
+          lines.push(`    if (_r === _ERR) return _prop("[" + _i + "]");`);
+          lines.push(`    if (!Object.is(_r, _el)) { if (_out === v) _out = v.slice(); _out[_i] = _r; }`);
+          lines.push(`  }`);
+          lines.push(`  return _out;`);
+        } else if (mut) {
           lines.push(`  const _len = v.length;`);
           lines.push(`  const _out = new Array(_len);`);
           lines.push(`  for (let _i = 0; _i < _len; _i++) {`);
@@ -1293,6 +1322,7 @@ class ParseEmitter {
 
         const restCanShorten =
           !node.explicitOptionalOnly &&
+          !node.preserveHoles &&
           node.rest !== null &&
           node.items.some((itemId) => mayAcceptUndefined(this.ir.nodes, itemId));
 
@@ -1306,7 +1336,37 @@ class ParseEmitter {
           lines.push(`  if (v.length < ${optinStart}) return _fail("expected tuple of length >= ${optinStart}");`);
         }
 
-        if (optinStart < node.items.length || restCanShorten) {
+        if (node.preserveHoles) {
+          lines.push(`  let _out = v;`);
+          for (let i = 0; i < node.items.length; i++) {
+            const itemId = node.items[i];
+            if (itemId === undefined) continue;
+            if (i >= optinStart) {
+              lines.push(`  if (${i} < v.length) {`);
+              lines.push(`    const _el = v[${i}];`);
+              lines.push(`    const _r = ${this.callFn(itemId)}(_el);`);
+              lines.push(`    if (_r === _ERR) return _prop("[${i}]");`);
+              lines.push(`    if (!Object.is(_r, _el)) { if (_out === v) _out = v.slice(); _out[${i}] = _r; }`);
+              lines.push(`  }`);
+            } else {
+              lines.push(`  {`);
+              lines.push(`    const _el = v[${i}];`);
+              lines.push(`    const _r = ${this.callFn(itemId)}(_el);`);
+              lines.push(`    if (_r === _ERR) return _prop("[${i}]");`);
+              lines.push(`    if (!Object.is(_r, _el)) { if (_out === v) _out = v.slice(); _out[${i}] = _r; }`);
+              lines.push(`  }`);
+            }
+          }
+          if (node.rest !== null) {
+            lines.push(`  for (let _i = ${node.items.length}; _i < v.length; _i++) {`);
+            lines.push(`    const _el = v[_i];`);
+            lines.push(`    const _r = ${this.callFn(node.rest)}(_el);`);
+            lines.push(`    if (_r === _ERR) return _prop("[" + _i + "]");`);
+            lines.push(`    if (!Object.is(_r, _el)) { if (_out === v) _out = v.slice(); _out[_i] = _r; }`);
+            lines.push(`  }`);
+          }
+          lines.push(`  return _out;`);
+        } else if (optinStart < node.items.length || restCanShorten) {
           // Exact Zod v4 handleTupleResults semantics (trailing optional/defaulted items, or rest tuple with undefined-accepting prefix items)
           lines.push(`  const _out = [];`);
           lines.push(`  let _trunc = false;`);
