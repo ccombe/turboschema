@@ -1,0 +1,227 @@
+// Soundness of auto-mode AST rewriting, partial-span exclusion, lexical
+// shadowing, and iterative dead-code pruning.
+//
+// Models a module with:
+//   - import { z } from "zod" (or valibot)
+//   - const Good = z.string()
+//   - const Bad  = z.string().refine(...)          (falls back to native lib)
+//   - const _assert = Good.parse(raw)              (top-level side-effect stmt, unused LHS)
+//   - nested call: Outer.parse(Inner.parse(x))     (both compiled, adjacent spans)
+//   - shadowed call: function f(Good) { return v.parse(Good, x); }
+//
+// Invariants:
+//   1. no_overlapping_edits: no two emitted TextEdits ever overlap.
+//   2. no_live_import_pruned: `zod`/`valibot` import is never pruned while `Bad`
+//      or a shadowed call still references it.
+//   3. no_live_side_effect_deleted: top-level `const _assert = Good.parse(raw)`
+//      is never deleted by dead-schema pruning.
+//   4. respects_lexical_shadowing: a call whose schema argument is shadowed by a
+//      local binding is never rewritten to a top-level schema.
+//   5. dead_pure_schemas_cleaned: once converged, unused pure schema `Good` is pruned.
+//
+// Code: packages/transform/src/index.ts.
+
+const EXCLUDE_PARSE_FROM_PURE: Bool;
+const CHECK_SHADOWED_SCHEMA_ARG: Bool;
+const KEEP_FALLBACK_REFS: Bool;
+
+type Phase = | Start | Rewritten | Pruned
+
+struct State {
+    phase: Phase,
+    // Whether Bad.parse(x) exists in this file (partial fallback scenario)
+    has_bad_fallback: Bool,
+    // Whether top-level `const _assert = Good.parse(raw)` exists
+    has_top_assert: Bool,
+    // Whether a function shadows `Good` and calls `v.parse(Good, x)`
+    has_shadowed_call: Bool,
+
+    // Rewritten flags
+    good_call_rewritten: Bool,
+    top_assert_call_rewritten: Bool,
+    nested_outer_rewritten: Bool,
+    nested_inner_rewritten: Bool,
+    shadowed_call_rewritten: Bool,
+
+    // Pruned flags
+    good_decl_pruned: Bool,
+    bad_decl_pruned: Bool,
+    top_assert_stmt_pruned: Bool,
+    lib_import_pruned: Bool,
+
+    // Overlap detector (true if two edits intersect in byte range)
+    edits_overlap: Bool,
+}
+
+impl State {
+    action init() -> State {
+        any has_bad_fallback: Bool {
+            any has_top_assert: Bool {
+                any has_shadowed_call: Bool {
+                    State {
+                        phase: Start,
+                        has_bad_fallback,
+                        has_top_assert,
+                        has_shadowed_call,
+                        good_call_rewritten: false,
+                        top_assert_call_rewritten: false,
+                        nested_outer_rewritten: false,
+                        nested_inner_rewritten: false,
+                        shadowed_call_rewritten: false,
+                        good_decl_pruned: false,
+                        bad_decl_pruned: false,
+                        top_assert_stmt_pruned: false,
+                        lib_import_pruned: false,
+                        edits_overlap: false,
+                    }
+                }
+            }
+        }
+    }
+
+    // Phase 1: Rewrite eligible auto-calls.
+    // Nested calls `Outer.parse(Inner.parse(x))` / `v.parse(Outer, v.parse(Inner, x))`
+    // rewrite only their prefix/callee spans, so outer and inner spans are disjoint.
+    action rewrite_calls(self) -> State {
+        require self.phase == Start;
+        let rewrite_shadowed = self.has_shadowed_call && !CHECK_SHADOWED_SCHEMA_ARG;
+        Self {
+            ..self,
+            phase: Rewritten,
+            good_call_rewritten: true,
+            top_assert_call_rewritten: self.has_top_assert,
+            nested_outer_rewritten: true,
+            nested_inner_rewritten: true,
+            shadowed_call_rewritten: rewrite_shadowed,
+        }
+    }
+
+    // Phase 2: Iterative dead-code pruning based on remaining references outside excluded spans.
+    action prune_dead_code(self) -> State {
+        require self.phase == Rewritten;
+
+        // `Good` has no remaining runtime references once its calls are rewritten
+        // (and any shadowed `Good` inside f() is a local parameter, though conservative
+        // identifier scanning keeps `Good` if the identifier text appears unexcluded).
+        let good_still_referenced = self.has_shadowed_call && !self.shadowed_call_rewritten;
+        let prune_good = !good_still_referenced;
+
+        // `Bad` is referenced by un-rewritten `Bad.parse(x)` when fallback exists.
+        let bad_live = self.has_bad_fallback && KEEP_FALLBACK_REFS;
+        let prune_bad = !bad_live;
+
+        // Top-level `const _assert = Good.parse(raw)` has an unused LHS `_assert`,
+        // but contains an edited runtime validation call!
+        let prune_top_assert = self.has_top_assert && !EXCLUDE_PARSE_FROM_PURE;
+
+        // Pruning a statement that already has an inner rewrite edit creates overlapping TextEdits!
+        let overlap = prune_top_assert && self.top_assert_call_rewritten;
+
+        // Library import (`zod`/`valibot`) is still needed if `Bad` is kept OR a shadowed call
+        // remains un-rewritten OR `Good` wasn't pruned.
+        let lib_still_needed =
+            !prune_bad ||
+            !prune_good ||
+            (self.has_shadowed_call && !self.shadowed_call_rewritten);
+        let prune_lib = !lib_still_needed;
+
+        Self {
+            ..self,
+            phase: Pruned,
+            good_decl_pruned: prune_good,
+            bad_decl_pruned: prune_bad,
+            top_assert_stmt_pruned: prune_top_assert,
+            lib_import_pruned: prune_lib,
+            edits_overlap: overlap,
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            self.rewrite_calls(),
+            self.prune_dead_code(),
+        }
+    }
+
+    // Invariant 1: TextEdits must never overlap (including nested calls and pruned statements).
+    fn no_overlapping_edits(self) -> Bool {
+        !self.edits_overlap
+    }
+
+    // Invariant 2: Library import must never be pruned if any fallback or un-rewritten call needs it.
+    fn no_live_import_pruned(self) -> Bool {
+        let needs_lib =
+            self.has_bad_fallback ||
+            (self.has_shadowed_call && !self.shadowed_call_rewritten);
+        !(self.lib_import_pruned && needs_lib)
+    }
+
+    // Invariant 3: Top-level validation statements with runtime side effects must never be deleted.
+    fn no_live_side_effect_deleted(self) -> Bool {
+        !self.top_assert_stmt_pruned
+    }
+
+    // Invariant 4: Lexically shadowed schema arguments must never be miscompiled.
+    fn respects_lexical_shadowing(self) -> Bool {
+        !self.shadowed_call_rewritten
+    }
+
+    // Invariant 5: When all calls compile cleanly with no fallbacks or shadowing, `Good` and
+    // the library import are both completely tree-shaken out.
+    fn dead_code_pruned_when_clean(self) -> Bool {
+        if self.phase != Pruned || self.has_bad_fallback || self.has_shadowed_call {
+            true
+        } else {
+            self.good_decl_pruned && self.lib_import_pruned
+        }
+    }
+}
+
+model fixed {
+    const EXCLUDE_PARSE_FROM_PURE = true;
+    const CHECK_SHADOWED_SCHEMA_ARG = true;
+    const KEEP_FALLBACK_REFS = true;
+    init = State::init;
+    next = State::next;
+    invariants = [
+        State::no_overlapping_edits,
+        State::no_live_import_pruned,
+        State::no_live_side_effect_deleted,
+        State::respects_lexical_shadowing,
+        State::dead_code_pruned_when_clean,
+    ];
+    deadlock = false;
+}
+
+model pure_parse_prune_bug {
+    const EXCLUDE_PARSE_FROM_PURE = false;
+    const CHECK_SHADOWED_SCHEMA_ARG = true;
+    const KEEP_FALLBACK_REFS = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::no_overlapping_edits, State::no_live_side_effect_deleted];
+    deadlock = false;
+    expect = invariant;
+}
+
+model shadowed_arg_bug {
+    const EXCLUDE_PARSE_FROM_PURE = true;
+    const CHECK_SHADOWED_SCHEMA_ARG = false;
+    const KEEP_FALLBACK_REFS = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::respects_lexical_shadowing];
+    deadlock = false;
+    expect = invariant;
+}
+
+model partial_fallback_prune_bug {
+    const EXCLUDE_PARSE_FROM_PURE = true;
+    const CHECK_SHADOWED_SCHEMA_ARG = true;
+    const KEEP_FALLBACK_REFS = false;
+    init = State::init;
+    next = State::next;
+    invariants = [State::no_live_import_pruned];
+    deadlock = false;
+    expect = invariant;
+}

@@ -681,7 +681,7 @@ export function extractValibotIR(schema: unknown): CompiledIR {
           mode = { kind: "strip" };
         }
         return {
-          node: { kind: "object", mode, properties, acceptsArray: true },
+          node: { kind: "object", mode, properties, acceptsArray: true, skipProtoKeys: true },
           readonlyWrap,
         };
       }
@@ -826,9 +826,12 @@ export function extractValibotIR(schema: unknown): CompiledIR {
         for (let i = 1; i < opts.length; i++) {
           const right = visit(opts[i], `${path}&[${i}]`);
           if (i === opts.length - 1) {
-            return { node: { kind: "intersection", left: acc, right }, readonlyWrap };
+            return {
+              node: { kind: "intersection", left: acc, right, reconcileKeys: false },
+              readonlyWrap,
+            };
           }
-          acc = alloc({ kind: "intersection", left: acc, right });
+          acc = alloc({ kind: "intersection", left: acc, right, reconcileKeys: false });
         }
         const single = nodes[acc];
         if (!single) fail(path, "internal error in v.intersect()");

@@ -257,13 +257,23 @@ function findMacroCalls(
       }
       const firstArg = node.arguments[0];
       if (target && pkg && firstArg) {
-        calls.push({
-          callNode: node,
-          argNode: firstArg,
-          target,
-          packageName: pkg,
-        });
-        return;
+        const argRefs = collectReferencedIdentifiers(firstArg);
+        let anyShadowed = false;
+        for (const r of argRefs) {
+          if (shadowed.has(r)) {
+            anyShadowed = true;
+            break;
+          }
+        }
+        if (!anyShadowed) {
+          calls.push({
+            callNode: node,
+            argNode: firstArg,
+            target,
+            packageName: pkg,
+          });
+          return;
+        }
       }
     }
 
@@ -705,16 +715,66 @@ function isPureSchemaArg(expr: ts.Expression, schemaBindings: ReadonlySet<string
 }
 
 /**
+ * Runtime validation/execution methods that perform parsing or side effects
+ * (throwing on invalid input) and therefore MUST NEVER be treated as pure
+ * dead schema builder declarations or builder chain receivers.
+ */
+const EXECUTION_METHOD_NAMES = new Set<string>([
+  "parse",
+  "safeParse",
+  "parseAsync",
+  "safeParseAsync",
+  "spa",
+  "decode",
+  "safeDecode",
+  "decodeAsync",
+  "safeDecodeAsync",
+  "encode",
+  "safeEncode",
+  "encodeAsync",
+  "safeEncodeAsync",
+  "is",
+  "assert",
+  "parser",
+  "safeParser",
+  "compile",
+  "compileJson",
+  "compileStringify",
+]);
+
+function isExecutionCall(
+  expr: ts.CallExpression,
+  extraExecNames?: ReadonlySet<string>,
+): boolean {
+  const callee = expr.expression;
+  if (ts.isPropertyAccessExpression(callee)) {
+    return EXECUTION_METHOD_NAMES.has(callee.name.text);
+  }
+  if (ts.isIdentifier(callee)) {
+    return (
+      EXECUTION_METHOD_NAMES.has(callee.text) ||
+      (extraExecNames !== undefined && extraExecNames.has(callee.text))
+    );
+  }
+  return false;
+}
+
+/**
  * Returns true iff `expr` is a pure schema builder call chain rooted in a
  * direct import from a registered schema library (e.g. `zod`, `valibot`),
- * with no arbitrary non-schema function calls inside its arguments.
+ * with no arbitrary non-schema or runtime execution calls inside its arguments.
  */
-function isPureSchemaExpr(expr: ts.Expression, schemaBindings: ReadonlySet<string>): boolean {
+function isPureSchemaExpr(
+  expr: ts.Expression,
+  schemaBindings: ReadonlySet<string>,
+  extraExecNames?: ReadonlySet<string>,
+): boolean {
   if (schemaBindings.size === 0) return false;
   if (ts.isParenthesizedExpression(expr) || ts.isAsExpression(expr) || ts.isSatisfiesExpression(expr)) {
-    return isPureSchemaExpr(expr.expression, schemaBindings);
+    return isPureSchemaExpr(expr.expression, schemaBindings, extraExecNames);
   }
   if (!ts.isCallExpression(expr)) return false;
+  if (isExecutionCall(expr, extraExecNames)) return false;
   if (!expr.arguments.every((arg) => isPureSchemaArg(arg, schemaBindings))) return false;
 
   let callee: ts.Expression = expr.expression;
@@ -722,14 +782,21 @@ function isPureSchemaExpr(expr: ts.Expression, schemaBindings: ReadonlySet<strin
     callee = callee.expression;
   }
   if (ts.isIdentifier(callee)) return schemaBindings.has(callee.text);
-  return isPureSchemaExpr(callee, schemaBindings);
+  return isPureSchemaExpr(callee, schemaBindings, extraExecNames);
 }
 
 function applyTextEdits(source: string, edits: TextEdit[]): string {
-  const sorted = [...edits].sort((a, b) => b.start - a.start);
+  const sorted = [...edits].sort((a, b) => b.start - a.start || b.end - a.end);
+  let prevStart = source.length;
   let out = source;
   for (const edit of sorted) {
+    if (edit.end > prevStart) {
+      throw new Error(
+        `[turboschema] internal error: overlapping TextEdits [${edit.start}, ${edit.end}) and [${prevStart}, ...)`,
+      );
+    }
     out = out.slice(0, edit.start) + edit.replacement + out.slice(edit.end);
+    prevStart = edit.start;
   }
   return out;
 }
@@ -791,8 +858,6 @@ function isValibotSpecifier(spec: string): boolean {
   return spec === "valibot" || spec.startsWith("valibot/");
 }
 
-const moduleZodCache = new Map<string, boolean>();
-
 function resolveRelativeSourcePath(fromFile: string, specifier: string): string | null {
   const base = resolve(dirname(fromFile), specifier);
   const candidates = [
@@ -817,19 +882,24 @@ function resolveRelativeSourcePath(fromFile: string, specifier: string): string 
   return null;
 }
 
-function moduleMentionsZod(filePath: string, depth = 0): boolean {
-  const cached = moduleZodCache.get(filePath);
+function moduleMentionsZod(
+  filePath: string,
+  cache: Map<string, boolean>,
+  depth = 0,
+): boolean {
+  const cached = cache.get(filePath);
   if (cached !== undefined) return cached;
   if (depth > 3) return false;
+  // Break cycles pessimistically while walking
+  cache.set(filePath, false);
   let text: string;
   try {
     text = readFileSync(filePath, "utf8");
   } catch {
-    moduleZodCache.set(filePath, false);
     return false;
   }
   if (/from\s+["']zod(?:\/[^"']*)?["']/.test(text)) {
-    moduleZodCache.set(filePath, true);
+    cache.set(filePath, true);
     return true;
   }
   // Follow relative re-exports/imports up to depth 3
@@ -839,14 +909,13 @@ function moduleMentionsZod(filePath: string, depth = 0): boolean {
     const spec = match[1];
     if (spec) {
       const target = resolveRelativeSourcePath(filePath, spec);
-      if (target && moduleMentionsZod(target, depth + 1)) {
-        moduleZodCache.set(filePath, true);
+      if (target && moduleMentionsZod(target, cache, depth + 1)) {
+        cache.set(filePath, true);
         return true;
       }
     }
     match = re.exec(text);
   }
-  moduleZodCache.set(filePath, false);
   return false;
 }
 
@@ -902,7 +971,7 @@ function findAutoImports(
       }
     } else if (spec.startsWith("./") || spec.startsWith("../")) {
       const resolved = resolveRelativeSourcePath(filePath, spec);
-      if (resolved && moduleMentionsZod(resolved)) {
+      if (resolved && moduleMentionsZod(resolved, new Map<string, boolean>())) {
         externalImportDecls.add(stmt);
         if (clause.name) externalZodCandidates.add(clause.name.text);
         if (clause.namedBindings && ts.isNamedImports(clause.namedBindings)) {
@@ -942,6 +1011,7 @@ function isSchemaBuilderChain(expr: ts.Expression, roots: ReadonlySet<string>): 
     return isSchemaBuilderChain(expr.expression, roots);
   }
   if (!ts.isCallExpression(expr)) return false;
+  if (isExecutionCall(expr)) return false;
   let callee: ts.Expression = expr.expression;
   while (ts.isPropertyAccessExpression(callee)) {
     callee = callee.expression;
@@ -1028,16 +1098,26 @@ function findAutoCalls(
             method = VALIBOT_AUTO_METHODS[expr.name.text];
           }
           if (method) {
-            calls.push({
-              callNode: node,
-              schemaNode: arg0,
-              inputNode: arg1,
-              method,
-              style: "valibot",
-            });
-            // Still walk into inputNode to catch nested v.parse(Outer, v.parse(Inner, x))
-            walk(arg1, shadowed);
-            return;
+            const schemaRefs = collectReferencedIdentifiers(arg0);
+            let anyShadowed = false;
+            for (const r of schemaRefs) {
+              if (shadowed.has(r)) {
+                anyShadowed = true;
+                break;
+              }
+            }
+            if (!anyShadowed) {
+              calls.push({
+                callNode: node,
+                schemaNode: arg0,
+                inputNode: arg1,
+                method,
+                style: "valibot",
+              });
+              // Still walk into inputNode to catch nested v.parse(Outer, v.parse(Inner, x))
+              walk(arg1, shadowed);
+              return;
+            }
           }
         }
       }
@@ -1358,6 +1438,14 @@ export async function transformSource(
     for (const d of autoImports.externalImportDecls) prunableImportDecls.add(d);
   }
   const pureSchemaRoots = new Set<string>([...schemaBindings, ...localZodSchemas]);
+  const extraExecNames = autoImports
+    ? new Set<string>(autoImports.valibotNamedFns.keys())
+    : undefined;
+  const statementOverlapsAnyEdit = (stmt: ts.Statement): boolean => {
+    const start = stmt.getStart(sf);
+    const end = stmt.getEnd();
+    return edits.some((e) => e.start < end && start < e.end);
+  };
 
   const prunedStmts = new Set<ts.Statement>();
   let changed = true;
@@ -1367,6 +1455,7 @@ export async function transformSource(
 
     for (const stmt of sf.statements) {
       if (prunedStmts.has(stmt)) continue;
+      if (statementOverlapsAnyEdit(stmt)) continue;
 
       if (ts.isVariableStatement(stmt)) {
         const hasExport =
@@ -1379,7 +1468,8 @@ export async function transformSource(
         const names = new Set<string>();
         collectBindingNames(decl.name, names);
         const isPureDecl =
-          decl.initializer !== undefined && isPureSchemaExpr(decl.initializer, pureSchemaRoots);
+          decl.initializer !== undefined &&
+          isPureSchemaExpr(decl.initializer, pureSchemaRoots, extraExecNames);
         if (
           names.size > 0 &&
           Array.from(names).every(

@@ -1,0 +1,266 @@
+// Soundness of intersection key reconciliation and `nonStrict` dual-function
+// emission across Zod v4 (reconciles unrecognized keys across branches and
+// through wrappers) vs Valibot v1 (each branch validates independently).
+//
+// Models `intersection(L, R)` where:
+//   - L is one of: StrictA, StrictANullable, StrictACatch, StripA, NestedStrictAC
+//   - R is one of: StrictB, StripB
+//   - Input has keys drawn from {a, b, c, extra, __proto__}
+//
+// Invariant: compiled acceptance matches the exact Zod v4 or Valibot v1
+// reference semantics for every combination of branch wrappers and keys.
+//
+// Code: packages/codegen/src/emit-parse.ts (canRejectKeys, emitRejectsKeyExpr, intersection).
+
+const IS_ZOD: Bool;
+const PROPAGATE_WRAPPERS: Bool;
+const RESPECT_LIBRARY_MODE: Bool;
+
+type LeftBranch =
+    | StrictA          // strictObject({ a })
+    | StrictANullable  // strictObject({ a }).nullable()
+    | StrictACatch     // strictObject({ a }).catch({ a: 0 })
+    | StripA           // object({ a })
+    | NestedStrictAC   // intersection(strictObject({ a }), strictObject({ c }))
+
+type RightBranch =
+    | StrictB          // strictObject({ b })
+    | StripB           // object({ b })
+
+type Result = | ChooseSchema | ChooseKeys | Pending | Accepted | Rejected
+
+struct State {
+    left: LeftBranch,
+    right: RightBranch,
+    // Keys present as enumerable properties on input object `v`
+    has_a: Bool,
+    has_b: Bool,
+    has_c: Bool,
+    has_extra: Bool,
+    has_proto: Bool,
+    // Whether `__proto__` is declared in Left's shape
+    proto_in_left: Bool,
+    result: Result,
+}
+
+// Reference Zod v4: which keys does Left reject as unrecognized?
+fn zod_left_rejects(left: LeftBranch, key: Int, proto_in_left: Bool) -> Bool {
+    // key: 0=a, 1=b, 2=c, 3=extra, 4=__proto__
+    if left == StrictA || left == StrictANullable {
+        if key == 0 { false }
+        else if key == 4 { !proto_in_left }
+        else { true }
+    } else if left == NestedStrictAC {
+        // Nested intersection(StrictA, StrictC) rejects a key iff BOTH StrictA and StrictC reject it
+        if key == 0 || key == 2 { false }
+        else if key == 4 { !proto_in_left }
+        else { true }
+    } else {
+        // StripA never rejects keys; StrictACatch catches unrecognized_keys internally
+        // and recovers to fallback { a: 0 } without emitting unrecognized_keys!
+        false
+    }
+}
+
+fn zod_right_rejects(right: RightBranch, key: Int) -> Bool {
+    if right == StrictB {
+        key != 1
+    } else {
+        false
+    }
+}
+
+// Reference Valibot v1: each branch validates strictly & independently (no reconciliation).
+fn valibot_accepts(s: State) -> Bool {
+    // Left branch alone
+    let left_ok =
+        if s.left == StrictA || s.left == StrictANullable {
+            s.has_a && !s.has_b && !s.has_c && !s.has_extra && (!s.has_proto || s.proto_in_left)
+        } else if s.left == StrictACatch {
+            // fallback catches any failure on Left
+            true
+        } else if s.left == StripA {
+            s.has_a
+        } else {
+            // NestedStrictAC: StrictA requires no b/c/extra and StrictC requires no a/b/extra -> impossible when both a & c required
+            false
+        };
+    // Right branch alone
+    let right_ok =
+        if s.right == StrictB {
+            s.has_b && !s.has_a && !s.has_c && !s.has_extra && !s.has_proto
+        } else {
+            s.has_b
+        };
+    left_ok && right_ok
+}
+
+// Reference Zod v4 acceptance (with key reconciliation across both sides).
+fn zod_accepts(s: State) -> Bool {
+    let left_req_ok =
+        if s.left == StrictACatch { true }
+        else if s.left == NestedStrictAC { s.has_a && s.has_c }
+        else { s.has_a };
+    let right_req_ok = s.has_b;
+
+    if !left_req_ok || !right_req_ok {
+        false
+    } else {
+        // A present key fails the intersection iff BOTH left AND right reject it
+        let fail_a = s.has_a && zod_left_rejects(s.left, 0, s.proto_in_left) && zod_right_rejects(s.right, 0);
+        let fail_b = s.has_b && zod_left_rejects(s.left, 1, s.proto_in_left) && zod_right_rejects(s.right, 1);
+        let fail_c = s.has_c && zod_left_rejects(s.left, 2, s.proto_in_left) && zod_right_rejects(s.right, 2);
+        let fail_extra = s.has_extra && zod_left_rejects(s.left, 3, s.proto_in_left) && zod_right_rejects(s.right, 3);
+        let fail_proto = s.has_proto && zod_left_rejects(s.left, 4, s.proto_in_left) && zod_right_rejects(s.right, 4);
+        !(fail_a || fail_b || fail_c || fail_extra || fail_proto)
+    }
+}
+
+impl State {
+    action init() -> State {
+        any left: LeftBranch {
+            any right: RightBranch {
+                any proto_in_left: Bool {
+                    State {
+                        left,
+                        right,
+                        has_a: false,
+                        has_b: false,
+                        has_c: false,
+                        has_extra: false,
+                        has_proto: false,
+                        proto_in_left,
+                        result: ChooseKeys,
+                    }
+                }
+            }
+        }
+    }
+
+    action choose_declared_keys(self) -> State {
+        require self.result == ChooseKeys;
+        any has_a: Bool {
+            any has_b: Bool {
+                any has_c: Bool {
+                    Self { ..self, has_a, has_b, has_c, result: ChooseSchema }
+                }
+            }
+        }
+    }
+
+    action choose_extra_keys(self) -> State {
+        require self.result == ChooseSchema;
+        any has_extra: Bool {
+            any has_proto: Bool {
+                Self { ..self, has_extra, has_proto, result: Pending }
+            }
+        }
+    }
+
+    action eval_compiled(self) -> State {
+        require self.result == Pending;
+        let reconcile = if RESPECT_LIBRARY_MODE { IS_ZOD } else { true };
+
+        if !reconcile {
+            // Valibot mode: call p_left(v) and p_right(v) directly with zero reconciliation
+            let ok = valibot_accepts(self);
+            Self { ..self, result: if ok { Accepted } else { Rejected } }
+        } else {
+            // Zod reconciliation mode: compute canRejectKeys(left) and canRejectKeys(right)
+            let left_can_reject =
+                self.left == StrictA ||
+                self.left == NestedStrictAC ||
+                (PROPAGATE_WRAPPERS && self.left == StrictANullable);
+            let right_can_reject = self.right == StrictB;
+
+            // Left call: pn_left if left_can_reject else p_left (strict!)
+            let left_ok =
+                if self.left == StrictACatch {
+                    true
+                } else if self.left == NestedStrictAC {
+                    self.has_a && self.has_c
+                } else if self.left == StrictANullable && !left_can_reject {
+                    // BUG when PROPAGATE_WRAPPERS == false: calls strict p_left!
+                    self.has_a && !self.has_b && !self.has_c && !self.has_extra && (!self.has_proto || self.proto_in_left)
+                } else {
+                    self.has_a
+                };
+
+            // Right call: pn_right if right_can_reject else p_right
+            let right_ok = self.has_b;
+
+            if !left_ok || !right_ok {
+                Self { ..self, result: Rejected }
+            } else if left_can_reject && right_can_reject {
+                let fail_a = self.has_a && zod_left_rejects(self.left, 0, self.proto_in_left) && zod_right_rejects(self.right, 0);
+                let fail_b = self.has_b && zod_left_rejects(self.left, 1, self.proto_in_left) && zod_right_rejects(self.right, 1);
+                let fail_c = self.has_c && zod_left_rejects(self.left, 2, self.proto_in_left) && zod_right_rejects(self.right, 2);
+                let fail_extra = self.has_extra && zod_left_rejects(self.left, 3, self.proto_in_left) && zod_right_rejects(self.right, 3);
+                let fail_proto = self.has_proto && zod_left_rejects(self.left, 4, self.proto_in_left) && zod_right_rejects(self.right, 4);
+                let ok = !(fail_a || fail_b || fail_c || fail_extra || fail_proto);
+                Self { ..self, result: if ok { Accepted } else { Rejected } }
+            } else {
+                Self { ..self, result: Accepted }
+            }
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            self.choose_declared_keys(),
+            self.choose_extra_keys(),
+            self.eval_compiled(),
+        }
+    }
+
+    fn matches_reference(self) -> Bool {
+        if self.result != Accepted && self.result != Rejected {
+            true
+        } else {
+            let expected = if IS_ZOD { zod_accepts(self) } else { valibot_accepts(self) };
+            (self.result == Accepted) == expected
+        }
+    }
+}
+
+model fixed_zod {
+    const IS_ZOD = true;
+    const PROPAGATE_WRAPPERS = true;
+    const RESPECT_LIBRARY_MODE = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::matches_reference];
+    deadlock = false;
+}
+
+model fixed_valibot {
+    const IS_ZOD = false;
+    const PROPAGATE_WRAPPERS = true;
+    const RESPECT_LIBRARY_MODE = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::matches_reference];
+    deadlock = false;
+}
+
+model wrapper_blind_bug {
+    const IS_ZOD = true;
+    const PROPAGATE_WRAPPERS = false;
+    const RESPECT_LIBRARY_MODE = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::matches_reference];
+    deadlock = false;
+    expect = invariant;
+}
+
+model valibot_reconcile_bug {
+    const IS_ZOD = false;
+    const PROPAGATE_WRAPPERS = true;
+    const RESPECT_LIBRARY_MODE = false;
+    init = State::init;
+    next = State::next;
+    invariants = [State::matches_reference];
+    deadlock = false;
+    expect = invariant;
+}

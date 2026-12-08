@@ -1,0 +1,218 @@
+// Soundness of zero-copy strict object validation under non-enumerable own
+// properties, inherited enumerable properties, custom prototypes, and __proto__.
+//
+// Invariant:
+//   1. exact_acceptance: a strict object accepts iff all required schema keys
+//      are present (`k in v`) AND no enumerable key (`for..in`) lies outside
+//      the declared schema keys.
+//   2. sound_zero_copy: returning the caller's object reference `v` directly is
+//      only sound when `v` has a plain prototype (`Object.prototype | null`),
+//      zero unrecognized enumerable keys, zero own `__proto__`, and EVERY
+//      present schema key is an own enumerable property (otherwise Zod/Valibot
+//      materialize a fresh plain object with enumerable properties).
+//
+// Code: packages/codegen/src/emit-parse.ts (emitObjectBody).
+
+const VERIFY_EACH_KEY: Bool;
+const CHECK_ENUM_ZERO_COPY: Bool;
+
+// Property state for a key on input object `v`.
+type PropState =
+    | Absent
+    | OwnEnum
+    | OwnNonEnum
+    | InheritedEnum
+
+type ProtoKind =
+    | Plain
+    | Custom
+
+type Outcome =
+    | Setup
+    | Pending
+    | Rejected
+    | AcceptedZeroCopy
+    | AcceptedMaterialized
+
+struct State {
+    proto: ProtoKind,
+    // Declared schema keys: k_req (required), k_opt (optional)
+    k_req: PropState,
+    k_opt: PropState,
+    // Undeclared keys: k_extra (arbitrary extra key), k_proto ("__proto__")
+    k_extra: PropState,
+    k_proto: PropState,
+    outcome: Outcome,
+}
+
+fn is_present(p: PropState) -> Bool {
+    p != Absent
+}
+
+fn is_enum(p: PropState) -> Bool {
+    p == OwnEnum || p == InheritedEnum
+}
+
+fn is_own(p: PropState) -> Bool {
+    p == OwnEnum || p == OwnNonEnum
+}
+
+fn b2i(b: Bool) -> Int {
+    if b { 1 } else { 0 }
+}
+
+impl State {
+    action init() -> State {
+        any proto: ProtoKind {
+            any k_req: PropState {
+                any k_opt: PropState {
+                    require proto == Custom || (k_req != InheritedEnum && k_opt != InheritedEnum);
+                    State {
+                        proto,
+                        k_req,
+                        k_opt,
+                        k_extra: Absent,
+                        k_proto: Absent,
+                        outcome: Setup,
+                    }
+                }
+            }
+        }
+    }
+
+    action add_undeclared_keys(self) -> State {
+        require self.outcome == Setup;
+        any k_extra: PropState {
+            any k_proto_present: Bool {
+                require self.proto == Custom || k_extra != InheritedEnum;
+                let k_proto = if k_proto_present { OwnEnum } else { Absent };
+                Self { ..self, k_extra, k_proto, outcome: Pending }
+            }
+        }
+    }
+
+    action validate(self) -> State {
+        require self.outcome == Pending;
+        // Missing required key fails immediately before scanning enumerable keys
+        if !is_present(self.k_req) {
+            Self { ..self, outcome: Rejected }
+        } else {
+            // Enumerable keys visited by `for (const _k in v)`
+            let enum_total =
+                b2i(is_enum(self.k_req)) +
+                b2i(is_enum(self.k_opt)) +
+                b2i(is_enum(self.k_extra)) +
+                b2i(is_enum(self.k_proto));
+
+            // Present schema keys (own or inherited)
+            let present_schema = b2i(is_present(self.k_req)) + b2i(is_present(self.k_opt));
+            // Own schema keys (including non-enumerable)
+            let own_schema = b2i(is_own(self.k_req)) + b2i(is_own(self.k_opt));
+            let has_unrec_enum = is_enum(self.k_extra) || is_enum(self.k_proto);
+
+            if VERIFY_EACH_KEY {
+                // Exact check: every enumerable key must be in schema keySet
+                if has_unrec_enum {
+                    Self { ..self, outcome: Rejected }
+                } else {
+                    let can_zero_copy =
+                        self.proto == Plain &&
+                        (!CHECK_ENUM_ZERO_COPY || enum_total == present_schema);
+                    Self {
+                        ..self,
+                        outcome: if can_zero_copy { AcceptedZeroCopy } else { AcceptedMaterialized },
+                    }
+                }
+            } else if self.proto == Plain {
+                // Buggy count-only fast path (`_kc !== expectedCount` using own_schema)
+                let ok = enum_total == own_schema;
+                Self { ..self, outcome: if ok { AcceptedZeroCopy } else { Rejected } }
+            } else {
+                Self {
+                    ..self,
+                    outcome: if has_unrec_enum { Rejected } else { AcceptedMaterialized },
+                }
+            }
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            self.add_undeclared_keys(),
+            self.validate(),
+        }
+    }
+
+    // Spec reference: Zod v4 / Valibot v1 strictObject acceptance condition.
+    fn spec_accepts(self) -> Bool {
+        is_present(self.k_req) && !is_enum(self.k_extra) && !is_enum(self.k_proto)
+    }
+
+    // Invariant 1: acceptance matches reference semantics on all inputs.
+    fn exact_acceptance(self) -> Bool {
+        if self.outcome == Setup || self.outcome == Pending {
+            true
+        } else {
+            let accepted = self.outcome == AcceptedZeroCopy || self.outcome == AcceptedMaterialized;
+            accepted == self.spec_accepts()
+        }
+    }
+
+    // Invariant 2: zero-copy return is only emitted when `v` is already an exact
+    // plain object with all present schema keys own & enumerable and no extra keys.
+    fn sound_zero_copy(self) -> Bool {
+        if self.outcome != AcceptedZeroCopy {
+            true
+        } else {
+            self.proto == Plain &&
+            self.k_req == OwnEnum &&
+            (self.k_opt == Absent || self.k_opt == OwnEnum) &&
+            !is_enum(self.k_extra) &&
+            !is_enum(self.k_proto)
+        }
+    }
+    // Invariant 3: never accepts an object with an unrecognized enumerable key or __proto__.
+    fn no_false_accept_extra_key(self) -> Bool {
+        let accepted = self.outcome == AcceptedZeroCopy || self.outcome == AcceptedMaterialized;
+        !accepted || (!is_enum(self.k_extra) && !is_enum(self.k_proto))
+    }
+}
+
+model fixed {
+    const VERIFY_EACH_KEY = true;
+    const CHECK_ENUM_ZERO_COPY = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::exact_acceptance, State::sound_zero_copy, State::no_false_accept_extra_key];
+    deadlock = false;
+}
+
+model count_only_bug {
+    const VERIFY_EACH_KEY = false;
+    const CHECK_ENUM_ZERO_COPY = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::exact_acceptance];
+    deadlock = false;
+    expect = invariant;
+}
+
+model count_only_false_accept_bug {
+    const VERIFY_EACH_KEY = false;
+    const CHECK_ENUM_ZERO_COPY = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::no_false_accept_extra_key];
+    deadlock = false;
+    expect = invariant;
+}
+
+model non_enum_zero_copy_bug {
+    const VERIFY_EACH_KEY = true;
+    const CHECK_ENUM_ZERO_COPY = false;
+    init = State::init;
+    next = State::next;
+    invariants = [State::sound_zero_copy];
+    deadlock = false;
+    expect = invariant;
+}

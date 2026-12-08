@@ -137,6 +137,8 @@ export type IRNode =
       readonly properties: ReadonlyArray<ObjectPropertyIR>;
       /** When true, arrays pass the initial object type guard (Valibot v.object() semantics). */
       readonly acceptsArray?: boolean;
+      /** When true, loose/rest extra keys must be own properties and skip __proto__/constructor/prototype (Valibot semantics). */
+      readonly skipProtoKeys?: boolean;
     }
   | { readonly kind: "array"; readonly element: NodeId; readonly checks: ReadonlyArray<LengthCheckIR> }
   | { readonly kind: "tuple"; readonly items: ReadonlyArray<NodeId>; readonly rest: NodeId | null }
@@ -168,7 +170,13 @@ export type IRNode =
       readonly options: ReadonlyArray<NodeId>;
       readonly discriminator: DiscriminatorTableIR | null;
     }
-  | { readonly kind: "intersection"; readonly left: NodeId; readonly right: NodeId }
+  | {
+      readonly kind: "intersection";
+      readonly left: NodeId;
+      readonly right: NodeId;
+      /** When false, each branch validates keys independently without Zod v4 key reconciliation (Valibot v.intersect() semantics). */
+      readonly reconcileKeys?: boolean;
+    }
   | { readonly kind: "pipe"; readonly in: NodeId; readonly out: NodeId };
 
 export type OptInKind = "optional" | "defaulted" | undefined;
