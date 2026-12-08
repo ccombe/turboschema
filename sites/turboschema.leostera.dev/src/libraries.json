@@ -1,0 +1,7 @@
+{
+  "zod": { "name": "Zod v4", "url": "https://zod.dev" },
+  "valibot": { "name": "Valibot 1.6", "url": "https://valibot.dev" },
+  "arktype": { "name": "ArkType v3", "url": "https://arktype.io" },
+  "effect": { "name": "Effect v3", "url": "https://effect.website" },
+  "yup": { "name": "Yup v1.7", "url": "https://github.com/jquense/yup" }
+}

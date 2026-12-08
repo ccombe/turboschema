@@ -1,0 +1,5 @@
+node_modules
+dist
+.cloudflare
+.wrangler
+worker-configuration.d.ts
