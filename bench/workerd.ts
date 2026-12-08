@@ -1,10 +1,16 @@
 /**
- * Real Cloudflare Workers (`workerd` V8) benchmark comparing:
- *  - Zod v4 (runtime parser)
- *  - Zod v4 `z.compile(..., { strict: true })` (startup JIT via `new Function()`)
- *  - zod-aot@0.21.9 (`zodCompat: false`)
- *  - Valibot v1.6 (tree-shakeable modular runtime validator)
- *  - zod-opt (inlined AOT — zero `zod`, zero `eval`)
+ * Real Cloudflare Workers (`workerd` V8) benchmark comparing native schema libraries
+ * against `turboschema` AOT compilation (zero schema library, zero `eval` / `new Function`):
+ *
+ *  Main 3-variant WebSocket union (`ClientMessage`):
+ *   - Zod v4 (runtime) vs Zod `z.compile` vs `zod-aot` vs Zod + `turboschema`
+ *   - Valibot v1.6 (runtime) vs Valibot + `turboschema`
+ *   - ArkType (runtime, jitless in workerd) vs ArkType + `turboschema`
+ *   - Effect Schema v3 (runtime) vs Effect + `turboschema`
+ *   - Typia (`turboschema/typia` — zero `ts-patch`, straight from TypeScript types)
+ *
+ *  Strict nested object (`Patch`, since Yup v1 has no discriminated union):
+ *   - Yup v1.7 (runtime) vs Yup + `turboschema`
  *
  * Measures four dimensions inside real `workerd`:
  *  1. Production bundle size (minified + gzipped)
@@ -21,11 +27,16 @@ import { pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
 import * as esbuild from "esbuild";
 import zodAotEsbuild from "zod-aot/esbuild";
-import { turboschemaEsbuild as zodOptEsbuild } from "@turboschema/esbuild";
+import { turboschemaEsbuild } from "@turboschema/esbuild";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
 const RUNTIME_ENTRY = resolve(REPO_ROOT, "packages/runtime/src/index.ts");
-const PACKAGE_ENTRY = resolve(REPO_ROOT, "packages/zod/src/index.ts");
+const ZOD_PKG_ENTRY = resolve(REPO_ROOT, "packages/zod/src/index.ts");
+const VALIBOT_PKG_ENTRY = resolve(REPO_ROOT, "packages/valibot/src/index.ts");
+const ARKTYPE_PKG_ENTRY = resolve(REPO_ROOT, "packages/arktype/src/index.ts");
+const EFFECT_PKG_ENTRY = resolve(REPO_ROOT, "packages/effect/src/index.ts");
+const YUP_PKG_ENTRY = resolve(REPO_ROOT, "packages/yup/src/index.ts");
+const TYPIA_PKG_ENTRY = resolve(REPO_ROOT, "packages/typia/src/index.ts");
 
 const WORKERD_BIN_RAW = process.env.WORKERD_BIN ?? "workerd";
 const ISOLATE_REPLICAS = 16;
@@ -118,9 +129,116 @@ const ClientMessage = v.variant("type", [
     ),
   }),
 ]);
-const handleParse = (x: unknown) => v.parse(ClientMessage, x);
-const handleSafe = (x: unknown) => v.safeParse(ClientMessage, x);
-const handleStringify = (x: unknown) => JSON.stringify(x);
+`;
+
+const ARKTYPE_SCHEMA_BODY = `
+import { type } from "arktype";
+const int32Min0 = type("0 <= number.integer <= 2147483647");
+const uint32 = type("0 <= number.integer <= 4294967295");
+const JoinMsg = type({
+  "+": "reject",
+  type: "'join'",
+  roomId: "string.uuid",
+  user: "1 <= string <= 32",
+  "spectator?": "boolean",
+});
+const CursorMsg = type({
+  "+": "reject",
+  type: "'cursor'",
+  x: int32Min0,
+  y: int32Min0,
+  seq: uint32,
+});
+const PatchOp = type({
+  "+": "reject",
+  op: "'set' | 'del'",
+  key: "1 <= string <= 64",
+  "val?": "string <= 1024",
+});
+const PatchMsg = type({
+  "+": "reject",
+  type: "'patch'",
+  rev: int32Min0,
+  ops: PatchOp.array().atMostLength(50),
+});
+const ClientMessage = JoinMsg.or(CursorMsg).or(PatchMsg);
+`;
+
+const EFFECT_SCHEMA_BODY = `
+import * as S from "effect/Schema";
+const int32Min0 = S.Int.pipe(S.between(0, 2147483647));
+const uint32 = S.Int.pipe(S.between(0, 4294967295));
+const ClientMessage = S.Union(
+  S.Struct({
+    type: S.Literal("join"),
+    roomId: S.UUID,
+    user: S.String.pipe(S.minLength(1), S.maxLength(32)),
+    spectator: S.optional(S.Boolean),
+  }),
+  S.Struct({
+    type: S.Literal("cursor"),
+    x: int32Min0,
+    y: int32Min0,
+    seq: uint32,
+  }),
+  S.Struct({
+    type: S.Literal("patch"),
+    rev: int32Min0,
+    ops: S.Array(
+      S.Struct({
+        op: S.Literal("set", "del"),
+        key: S.String.pipe(S.minLength(1), S.maxLength(64)),
+        val: S.optional(S.String.pipe(S.maxLength(1024))),
+      }),
+    ).pipe(S.maxItems(50)),
+  }),
+);
+`;
+
+const TYPIA_SCHEMA_BODY = `
+import typia, { type tags } from "@turboschema/typia";
+type Int32Min0 = number & tags.Type<"int32"> & tags.Minimum<0>;
+type UInt32 = number & tags.Type<"uint32">;
+type JoinMsg = {
+  type: "join";
+  roomId: string & tags.Format<"uuid">;
+  user: string & tags.MinLength<1> & tags.MaxLength<32>;
+  spectator?: boolean;
+};
+type CursorMsg = {
+  type: "cursor";
+  x: Int32Min0;
+  y: Int32Min0;
+  seq: UInt32;
+};
+type PatchOp = {
+  op: "set" | "del";
+  key: string & tags.MinLength<1> & tags.MaxLength<64>;
+  val?: string & tags.MaxLength<1024>;
+};
+type PatchMsg = {
+  type: "patch";
+  rev: Int32Min0;
+  ops: Array<PatchOp> & tags.MaxItems<50>;
+};
+type ClientMessage = JoinMsg | CursorMsg | PatchMsg;
+const handleParse = typia.createAssertEquals<ClientMessage>();
+const handleSafe = typia.createValidateEquals<ClientMessage>();
+const handleStringify = typia.json.createStringify<ClientMessage>();
+`;
+
+const YUP_PATCH_SCHEMA_BODY = `
+import * as yup from "yup";
+const PatchOp = yup.object({
+  op: yup.string().oneOf(["set", "del"]).required(),
+  key: yup.string().min(1).max(64).required(),
+  val: yup.string().max(1024).optional(),
+}).strict(true).noUnknown(true);
+const PatchMessage = yup.object({
+  type: yup.string().oneOf(["patch"]).required(),
+  rev: yup.number().integer().min(0).max(2147483647).required(),
+  ops: yup.array(PatchOp).max(50).required(),
+}).strict(true).noUnknown(true);
 `;
 
 const WORKER_HARNESS = `
@@ -135,6 +253,7 @@ const VALID_PATCH = {
   ],
 };
 const INVALID_CURSOR = { type: "cursor", x: 420, y: -5, seq: 9912 };
+const INVALID_PATCH = { type: "patch", rev: -1, ops: [] };
 
 export default {
   async fetch(request: Request): Promise<Response> {
@@ -162,6 +281,11 @@ export default {
     } else if (op === "safe_invalid") {
       for (let i = 0; i < n; i++) {
         const r = handleSafe(INVALID_CURSOR);
+        acc += r ? 1 : 0;
+      }
+    } else if (op === "safe_invalid_patch") {
+      for (let i = 0; i < n; i++) {
+        const r = handleSafe(INVALID_PATCH);
         acc += r ? 1 : 0;
       }
     } else if (op === "stringify_cursor") {
@@ -548,11 +672,34 @@ ${WORKER_HARNESS}`,
         id: "valibot",
         label: "valibot v1.6",
         src: `${VALIBOT_SCHEMA_BODY}
+const handleParse = (x: unknown) => v.parse(ClientMessage, x);
+const handleSafe = (x: unknown) => v.safeParse(ClientMessage, x);
+const handleStringify = (x: unknown) => JSON.stringify(x);
 ${WORKER_HARNESS}`,
       },
       {
-        id: "zodOpt",
-        label: "zod-opt (AOT)",
+        id: "arktype",
+        label: "arktype v3",
+        src: `${ARKTYPE_SCHEMA_BODY}
+const handleParse = (x: unknown) => ClientMessage.assert(x);
+const handleSafe = (x: unknown) => ClientMessage(x);
+const handleStringify = (x: unknown) => JSON.stringify(x);
+${WORKER_HARNESS}`,
+      },
+      {
+        id: "effect",
+        label: "effect v3",
+        src: `${EFFECT_SCHEMA_BODY}
+const decodeSync = S.decodeUnknownSync(ClientMessage);
+const decodeEither = S.decodeUnknownEither(ClientMessage);
+const handleParse = (x: unknown) => decodeSync(x);
+const handleSafe = (x: unknown) => decodeEither(x);
+const handleStringify = (x: unknown) => JSON.stringify(x);
+${WORKER_HARNESS}`,
+      },
+      {
+        id: "tsZod",
+        label: "ts (zod)",
         src: `${ZOD_SCHEMA_BODY}
 import { compile, compileStringify } from "@turboschema/zod";
 const parseMsg = compile(ClientMessage);
@@ -563,10 +710,113 @@ const handleStringify = (x: Parameters<typeof stringifyMsg>[0]) => stringifyMsg(
 ${WORKER_HARNESS}`,
         extra: {
           alias: {
-            "@turboschema/zod": PACKAGE_ENTRY,
-            "@turboschema/zod/runtime": RUNTIME_ENTRY,
+            "@turboschema/zod": ZOD_PKG_ENTRY,
+            "@turboschema/runtime": RUNTIME_ENTRY,
           },
-          plugins: [zodOptEsbuild({ runtimeSpecifier: RUNTIME_ENTRY })],
+          plugins: [turboschemaEsbuild({ runtimeSpecifier: RUNTIME_ENTRY })],
+        },
+      },
+      {
+        id: "tsValibot",
+        label: "ts (valibot)",
+        src: `${VALIBOT_SCHEMA_BODY}
+import { compile, compileStringify } from "@turboschema/valibot";
+const parseMsg = compile(ClientMessage);
+const stringifyMsg = compileStringify(ClientMessage);
+const handleParse = (x: unknown) => parseMsg.parse(x);
+const handleSafe = (x: unknown) => parseMsg.safeParse(x);
+const handleStringify = (x: Parameters<typeof stringifyMsg>[0]) => stringifyMsg(x);
+${WORKER_HARNESS}`,
+        extra: {
+          alias: {
+            "@turboschema/valibot": VALIBOT_PKG_ENTRY,
+            "@turboschema/runtime": RUNTIME_ENTRY,
+          },
+          plugins: [turboschemaEsbuild({ runtimeSpecifier: RUNTIME_ENTRY })],
+        },
+      },
+      {
+        id: "tsArktype",
+        label: "ts (arktype)",
+        src: `${ARKTYPE_SCHEMA_BODY}
+import { compile, compileStringify } from "@turboschema/arktype";
+const parseMsg = compile(ClientMessage);
+const stringifyMsg = compileStringify(ClientMessage);
+const handleParse = (x: unknown) => parseMsg.parse(x);
+const handleSafe = (x: unknown) => parseMsg.safeParse(x);
+const handleStringify = (x: Parameters<typeof stringifyMsg>[0]) => stringifyMsg(x);
+${WORKER_HARNESS}`,
+        extra: {
+          alias: {
+            "@turboschema/arktype": ARKTYPE_PKG_ENTRY,
+            "@turboschema/runtime": RUNTIME_ENTRY,
+          },
+          plugins: [turboschemaEsbuild({ runtimeSpecifier: RUNTIME_ENTRY })],
+        },
+      },
+      {
+        id: "tsEffect",
+        label: "ts (effect)",
+        src: `${EFFECT_SCHEMA_BODY}
+import { compile, compileStringify } from "@turboschema/effect";
+const parseMsg = compile(ClientMessage);
+const stringifyMsg = compileStringify(ClientMessage);
+const handleParse = (x: unknown) => parseMsg.parse(x);
+const handleSafe = (x: unknown) => parseMsg.safeParse(x);
+const handleStringify = (x: Parameters<typeof stringifyMsg>[0]) => stringifyMsg(x);
+${WORKER_HARNESS}`,
+        extra: {
+          alias: {
+            "@turboschema/effect": EFFECT_PKG_ENTRY,
+            "@turboschema/runtime": RUNTIME_ENTRY,
+          },
+          plugins: [turboschemaEsbuild({ runtimeSpecifier: RUNTIME_ENTRY })],
+        },
+      },
+      {
+        id: "tsTypia",
+        label: "ts (typia)",
+        src: `${TYPIA_SCHEMA_BODY}
+${WORKER_HARNESS}`,
+        extra: {
+          alias: {
+            "@turboschema/typia": TYPIA_PKG_ENTRY,
+            "@turboschema/runtime": RUNTIME_ENTRY,
+          },
+          plugins: [
+            turboschemaEsbuild({
+              runtimeSpecifier: RUNTIME_ENTRY,
+              alias: { "@turboschema/typia": TYPIA_PKG_ENTRY },
+            }),
+          ],
+        },
+      },
+      {
+        id: "yup",
+        label: "yup v1.7 (patch)",
+        src: `${YUP_PATCH_SCHEMA_BODY}
+const handleParse = (x: unknown) => PatchMessage.validateSync(x);
+const handleSafe = (x: unknown) => PatchMessage.isValidSync(x);
+const handleStringify = (x: unknown) => JSON.stringify(x);
+${WORKER_HARNESS}`,
+      },
+      {
+        id: "tsYup",
+        label: "ts (yup patch)",
+        src: `${YUP_PATCH_SCHEMA_BODY}
+import { compile, compileStringify } from "@turboschema/yup";
+const parseMsg = compile(PatchMessage);
+const stringifyMsg = compileStringify(PatchMessage);
+const handleParse = (x: unknown) => parseMsg.parse(x);
+const handleSafe = (x: unknown) => parseMsg.is(x);
+const handleStringify = (x: Parameters<typeof stringifyMsg>[0]) => stringifyMsg(x);
+${WORKER_HARNESS}`,
+        extra: {
+          alias: {
+            "@turboschema/yup": YUP_PKG_ENTRY,
+            "@turboschema/runtime": RUNTIME_ENTRY,
+          },
+          plugins: [turboschemaEsbuild({ runtimeSpecifier: RUNTIME_ENTRY })],
         },
       },
     ];
@@ -673,6 +923,9 @@ ${allSpecs
       );
     }
 
+    const unionSpecs = specs.filter((s) => s.id !== "yup" && s.id !== "tsYup");
+    const yupSpecs = specs.filter((s) => s.id === "yup" || s.id === "tsYup");
+
     const ops: ReadonlyArray<readonly [string, string, number]> = [
       ["parse cursor (valid)", "parse_cursor", 200_000],
       ["safeParse cursor (valid)", "safe_cursor", 200_000],
@@ -683,27 +936,44 @@ ${allSpecs
     ];
 
     console.log(
-      "\n=== 3. Cloudflare Worker (workerd V8) Runtime Throughput (ns/op — lower is faster) ===",
+      "\n=== 3. Cloudflare Worker (workerd V8) Runtime Throughput — 3-Variant Union (ns/op — lower is faster) ===",
     );
-    const header = "Workload".padEnd(28) + specs.map((s) => s.label.padStart(20)).join("");
+    const header = "Workload".padEnd(28) + unionSpecs.map((s) => s.label.padStart(18)).join("");
     console.log(header);
     console.log("-".repeat(header.length));
 
-    async function runAllRows(idx = 0): Promise<void> {
-      const row = ops[idx];
+    async function runAllRows(
+      targetSpecs: ReadonlyArray<WorkerSpec>,
+      rowOps: ReadonlyArray<readonly [string, string, number]>,
+      idx = 0,
+    ): Promise<void> {
+      const row = rowOps[idx];
       if (!row) return;
       const [label, op, n] = row;
-      const times = await measureRow(specs, op, n);
+      const times = await measureRow(targetSpecs, op, n);
       const baseNs = times[0] ?? 1;
       const cells = times.map((ns, i) => {
         const txt =
           i === 0 ? `${ns.toFixed(1)} ns` : `${ns.toFixed(1)} ns (${(baseNs / ns).toFixed(1)}x)`;
-        return txt.padStart(20);
+        return txt.padStart(18);
       });
       console.log(label.padEnd(28) + cells.join(""));
-      await runAllRows(idx + 1);
+      await runAllRows(targetSpecs, rowOps, idx + 1);
     }
-    await runAllRows();
+    await runAllRows(unionSpecs, ops);
+
+    const yupOps: ReadonlyArray<readonly [string, string, number]> = [
+      ["isValid patch[3] (valid)", "safe_patch", 100_000],
+      ["isValid patch (invalid)", "safe_invalid_patch", 100_000],
+      ["stringify patch[3]", "stringify_patch", 100_000],
+    ];
+    console.log(
+      "\n=== 4. Cloudflare Worker (workerd V8) Runtime Throughput — Yup v1 Patch Object (ns/op) ===",
+    );
+    const yupHeader = "Workload".padEnd(28) + yupSpecs.map((s) => s.label.padStart(18)).join("");
+    console.log(yupHeader);
+    console.log("-".repeat(yupHeader.length));
+    await runAllRows(yupSpecs, yupOps);
   } finally {
     if (proc) {
       proc.kill("SIGKILL");
