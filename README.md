@@ -3,7 +3,7 @@
 **A drop-in, bundle-time optimizing parser for Zod, Valibot, and more.**
 
 - **1 line in your bundler config** — compiles schemas at build time into plain, zero-library JS (zero `zod`, zero `valibot`, zero `eval`, zero `new Function`).
-- **Dramatically smaller & faster** — **51× smaller** bundle (`92 KB → 1.8 KB`), **137× less** isolate heap (`1.8 MB → 13 KB`), **29× faster** parsing, and **<1 ms** cold start vs Zod v4 (**25× faster** parsing & **7× less** heap vs Valibot 1.6).
+- **Make your existing schemas fly** — **51× smaller** Zod v4 bundles (`92 KB → 1.8 KB`), **137× less** isolate heap (`1.8 MB → 13 KB`), **29× faster** parsing, and **<1 ms** cold starts (and **25× faster** parsing / **7× less** heap on Valibot 1.6).
 - **Rich errors in dev/test, minimal fail-fast errors in prod** — keep your existing Zod / Valibot diagnostics while developing and testing; ship tiny fail-fast `{ ok: false, path, message }` checks in production.
 
 ---
@@ -58,7 +58,7 @@ Native Cloudflare `workerd`, 3-variant WebSocket union (`bun run bench:workerd`)
 
 | Library | Bundle (gz) | Cold heap Δ | Startup Δ | `safeParse` (ok / err) | `stringify` |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| **turboschema** | **1.8 KB** | **+13 KB** | **+0.4 ms** | **29 / 115 ns** | **26 ns** |
+| **Zod v4 + turboschema** | **1.8 KB** | **+13 KB** | **+0.4 ms** | **29 / 115 ns** | **26 ns** |
 | Valibot 1.6 | 2.8 KB | +89 KB | ~0 ms | 724 / 1,493 ns | 229 ns |
 | Zod v4 | 92.4 KB | +1,786 KB | +29.5 ms | 832 / 2,164 ns | 133 ns |
 | Zod `z.compile` | 92.4 KB | +2,089 KB | +28.1 ms | 34 / 1,942 ns | 114 ns |
