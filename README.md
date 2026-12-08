@@ -1,19 +1,19 @@
 # turboschema
 
-**A drop-in, bundle-time optimizing parser for Zod, Valibot, ArkType, Effect Schema, Yup, and TypeScript types.**
+A drop-in, bundle-time optimizing parser for Zod, Valibot, ArkType, Effect Schema, Yup, and TypeScript types.
 
-- **1 line in your bundler config** — zero changes to your schema or application code.
-- **Zero library in production** — strips `zod`, `valibot`, `arktype`, `effect`, `yup`, and `typia` from your bundle with zero `eval` or `new Function` (safe for Cloudflare Workers / `workerd` CSP).
-- **Rich errors in dev/test, fail-fast errors in prod** — keep native library diagnostics locally; ship minimal `{ path, message }` errors in production.
+- 1 line in your bundler config — zero changes to your schema or application code.
+- Zero library in production — strips `zod`, `valibot`, `arktype`, `effect`, `yup`, and `typia` from your bundle with zero `eval` or `new Function` (safe for Cloudflare Workers / `workerd` CSP).
+- Rich errors in dev/test, fail-fast errors in prod — keep native library diagnostics locally; ship minimal `{ path, message }` errors in production.
 
 | Schema library | Bundle (gz) | Cold heap Δ | OS RSS Δ / iso | Parse (`cursor`) |
 | --- | ---: | ---: | ---: | ---: |
-| **Zod v4** + turboschema | **41× smaller**<br>(92.4 → 2.2 KB) | **108× less**<br>(1,786 → 16.5 KB) | **558× less**<br>(6,698 → 12 KB) | **24× faster**<br>(475.6 → 19.9 ns) |
-| **Valibot 1.6** + turboschema | **1.3× smaller**<br>(2.86 → 2.15 KB) | **5.5× less**<br>(88.8 → 16.1 KB) | **1.8× less**<br>(107 → 61 KB) | **20× faster**<br>(403.7 → 20.7 ns) |
-| **ArkType v3** + turboschema | **55× smaller**<br>(121.5 → 2.2 KB) | **92× less**<br>(1,534 → 16.7 KB) | **561× less**<br>(4,488 → 8 KB) | **11× faster**<br>(291.1 → 27.1 ns) |
-| **Effect Schema v3** + turboschema | **31× smaller**<br>(56.3 → 1.8 KB) | **104× less**<br>(1,462 → 14.1 KB) | **576× less**<br>(4,605 → 8 KB) | **67× faster**<br>(687.8 → 10.3 ns) |
-| **Yup v1.7** + turboschema<sup>†</sup> | **8.8× smaller**<br>(13.6 → 1.56 KB) | **25× less**<br>(324.6 → 13.0 KB) | **72× less**<br>(503 → 7 KB) | **202× faster**<br>(12,826 → 63.6 ns) |
-| **Typia** (TS types, zero `ts-patch`) | **2.44 KB gz**<br>(0 B runtime) | **+16.1 KB**<br>(vs empty Worker) | **+28 KB**<br>(per isolate) | **21.6 ns**<br>(zero `eval`) |
+| Zod v4 + turboschema | 41× smaller<br>(92.4 → 2.2 KB) | 108× less<br>(1,786 → 16.5 KB) | 558× less<br>(6,698 → 12 KB) | 24× faster<br>(475.6 → 19.9 ns) |
+| Valibot 1.6 + turboschema | 1.3× smaller<br>(2.86 → 2.15 KB) | 5.5× less<br>(88.8 → 16.1 KB) | 1.8× less<br>(107 → 61 KB) | 20× faster<br>(403.7 → 20.7 ns) |
+| ArkType v3 + turboschema | 55× smaller<br>(121.5 → 2.2 KB) | 92× less<br>(1,534 → 16.7 KB) | 561× less<br>(4,488 → 8 KB) | 11× faster<br>(291.1 → 27.1 ns) |
+| Effect Schema v3 + turboschema | 31× smaller<br>(56.3 → 1.8 KB) | 104× less<br>(1,462 → 14.1 KB) | 576× less<br>(4,605 → 8 KB) | 67× faster<br>(687.8 → 10.3 ns) |
+| Yup v1.7 + turboschema<sup>†</sup> | 8.8× smaller<br>(13.6 → 1.56 KB) | 25× less<br>(324.6 → 13.0 KB) | 72× less<br>(503 → 7 KB) | 202× faster<br>(12,826 → 63.6 ns) |
+| Typia (TS types, zero `ts-patch`) | 2.44 KB gz<br>(0 B runtime) | +16.1 KB<br>(vs empty Worker) | +28 KB<br>(per isolate) | 21.6 ns<br>(zero `eval`) |
 
 <sub>† Yup v1 has no discriminated union; measured on the nested strict `patch[3]` object (`isValidSync`). All others measured on the same 3-variant WebSocket union in native `workerd` V8 (`bun run bench:workerd`).</sub>
 
@@ -109,19 +109,19 @@ function parse(v) {
 
 Measured in native Cloudflare `workerd` on a 3-variant WebSocket union (`bun run bench:workerd`):
 
-| Metric | Zod v4 | Valibot 1.6 | ArkType v3 | Effect v3 | **Zod v4 + turboschema** |
+| Metric | Zod v4 | Valibot 1.6 | ArkType v3 | Effect v3 | Zod v4 + turboschema |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Minified bundle | 444.68 KB | 8.63 KB | 361.41 KB | 175.94 KB | **6.82 KB (65.2× smaller)** |
-| Gzipped bundle | 92.36 KB | 2.86 KB | 121.53 KB | 56.34 KB | **2.24 KB (41.2× smaller)** |
-| Uses `eval` / `new Function` | no | no | yes<sup>‡</sup> | yes | **no** |
-| Cold V8 heap Δ | +1,786 KB | +89 KB | +1,534 KB | +1,462 KB | **+16.5 KB (108× less)** |
-| Post-50k heap Δ | +1,962 KB | +773 KB | +2,734 KB | +2,073 KB | **+63.3 KB (31× less)** |
-| OS RSS Δ / isolate | +6,698 KB | +107 KB | +4,488 KB | +4,605 KB | **+12 KB (558× less)** |
-| `parse` `cursor` (valid) | 473.3 ns | 407.9 ns | 290.8 ns | 698.8 ns | **23.6 ns (20.0× faster)** |
-| `safeParse` `cursor` (valid) | 475.6 ns | 403.7 ns | 291.1 ns | 687.8 ns | **19.9 ns (23.9× faster)** |
-| `safeParse` `patch[3]` (valid) | 1,315.9 ns | 882.5 ns | 1,000.6 ns | 1,938.9 ns | **79.9 ns (16.5× faster)** |
-| `safeParse` `cursor` (invalid) | 1,291.1 ns | 517.5 ns | 156.5 ns | 3,124.7 ns | **9.6 ns (134× faster)** |
-| `stringify` `cursor` | 71.2 ns | 70.4 ns | 68.4 ns | 71.4 ns | **9.6 ns (7.4× faster)** |
+| Minified bundle | 444.68 KB | 8.63 KB | 361.41 KB | 175.94 KB | 6.82 KB (65.2× smaller) |
+| Gzipped bundle | 92.36 KB | 2.86 KB | 121.53 KB | 56.34 KB | 2.24 KB (41.2× smaller) |
+| Uses `eval` / `new Function` | no | no | yes<sup>‡</sup> | yes | no |
+| Cold V8 heap Δ | +1,786 KB | +89 KB | +1,534 KB | +1,462 KB | +16.5 KB (108× less) |
+| Post-50k heap Δ | +1,962 KB | +773 KB | +2,734 KB | +2,073 KB | +63.3 KB (31× less) |
+| OS RSS Δ / isolate | +6,698 KB | +107 KB | +4,488 KB | +4,605 KB | +12 KB (558× less) |
+| `parse` `cursor` (valid) | 473.3 ns | 407.9 ns | 290.8 ns | 698.8 ns | 23.6 ns (20.0× faster) |
+| `safeParse` `cursor` (valid) | 475.6 ns | 403.7 ns | 291.1 ns | 687.8 ns | 19.9 ns (23.9× faster) |
+| `safeParse` `patch[3]` (valid) | 1,315.9 ns | 882.5 ns | 1,000.6 ns | 1,938.9 ns | 79.9 ns (16.5× faster) |
+| `safeParse` `cursor` (invalid) | 1,291.1 ns | 517.5 ns | 156.5 ns | 3,124.7 ns | 9.6 ns (134× faster) |
+| `stringify` `cursor` | 71.2 ns | 70.4 ns | 68.4 ns | 71.4 ns | 9.6 ns (7.4× faster) |
 
 <sub>Heap deltas via V8 CDP <code>Runtime.getHeapUsage</code> vs empty Worker; RSS via 16-isolate median boot. ‡ ArkType's JIT uses <code>new Function()</code> and automatically falls back to interpreted mode under <code>workerd</code> CSP; <code>turboschema</code> compiles it AOT with zero <code>eval</code>.</sub>
 
@@ -141,10 +141,10 @@ export const stringifyEvent = compileStringify(Event);
 
 ## Tradeoffs
 
-- **Fail-fast errors in production** — returns the first failing path and reason (`{ path, message }`) instead of collecting every issue. Dev and tests keep full native errors.
-- **Closures fall back safely** — schemas with `.refine()`, non-identity `.transform()`, `z.custom()`, `v.check()`, `.narrow()`, `Schema.filter()`, `.test()`, or dynamic defaults fall back to the native library in auto mode (or fail the build with `onUnsupported: "error"`). Identity branding transforms `(v) => v` and `.brand()` compile cleanly.
-- **Static schemas only** — schemas must be statically evaluable at build time.
-- **No runtime reflection** — run OpenAPI / JSON Schema generation against the original schema at build time.
+- Fail-fast errors in production — returns the first failing path and reason (`{ path, message }`) instead of collecting every issue. Dev and tests keep full native errors.
+- Closures fall back safely — schemas with `.refine()`, non-identity `.transform()`, `z.custom()`, `v.check()`, `.narrow()`, `Schema.filter()`, `.test()`, or dynamic defaults fall back to the native library in auto mode (or fail the build with `onUnsupported: "error"`). Identity branding transforms `(v) => v` and `.brand()` compile cleanly.
+- Static schemas only — schemas must be statically evaluable at build time.
+- No runtime reflection — run OpenAPI / JSON Schema generation against the original schema at build time.
 
 ## Packages
 
