@@ -5,8 +5,8 @@
     BlinkMacSystemFont,
     "Segoe UI",
     sans-serif;
-  color: #2b241d;
-  background: #faf7f1;
+  color: #2f2617;
+  background: #faf8f1;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
@@ -27,11 +27,11 @@ a {
 }
 a:focus-visible,
 button:focus-visible {
-  outline: 3px solid #d9632c;
+  outline: 3px solid #d49b1a;
   outline-offset: 4px;
 }
 ::selection {
-  background: #f5d8b8;
+  background: #f7e6ad;
 }
 code {
   font-family: "SFMono-Regular", Consolas, monospace;
@@ -48,17 +48,19 @@ code {
 .turbo-mark {
   display: grid;
   place-items: center;
-  width: 72px;
-  height: 72px;
+  width: 76px;
+  height: 76px;
   margin: 0 auto 4px;
-  background: #f3eadc;
+  background: #f5edd3;
   border-radius: 44% 56% 52% 48% / 48% 45% 55% 52%;
   transform: rotate(-4deg);
+  cursor: pointer;
 }
-.turbo-mark img {
+.turbo-mark img,
+.turbo-mark canvas {
   display: block;
-  width: 60px;
-  height: 60px;
+  width: 64px;
+  height: 64px;
   transform: rotate(4deg);
 }
 h1 {
@@ -73,7 +75,7 @@ h1 {
 .tagline {
   font-family: "SFMono-Regular", Consolas, monospace;
   font-size: 15px;
-  color: #6b5f52;
+  color: #6e6149;
   margin: 0 0 8px;
   letter-spacing: -0.35px;
 }
@@ -82,7 +84,7 @@ h1 {
   margin: 0 auto 16px;
   font-size: 15px;
   line-height: 1.5;
-  color: #6b5f52;
+  color: #6e6149;
 }
 .github-link {
   position: absolute;
@@ -93,10 +95,10 @@ h1 {
   width: 44px;
   height: 44px;
   border-radius: 8px;
-  color: #6b5f52;
+  color: #6e6149;
 }
 .github-link:hover {
-  color: #2b241d;
+  color: #2f2617;
 }
 .onboard-action {
   position: relative;
@@ -110,11 +112,11 @@ h1 {
   transform: translateX(-50%);
   margin: 0;
   padding: 10px 16px;
-  border: 1px solid #e2dad0;
+  border: 1px solid #e6dcc6;
   border-radius: 12px;
   background: #fff;
-  color: #1f1a15;
-  box-shadow: 0 4px 12px #2b241d14;
+  color: #241d11;
+  box-shadow: 0 4px 12px #2f261714;
   font-size: 14px;
   white-space: nowrap;
   pointer-events: none;
@@ -125,15 +127,15 @@ h1 {
   justify-content: center;
   gap: 14px;
   background: #fff;
-  color: #1f1a15;
-  border: 1.5px solid #e2dad0;
+  color: #241d11;
+  border: 1.5px solid #e6dcc6;
   border-radius: 999px;
   min-height: 48px;
   padding: 9px 17px;
   font: inherit;
   font-weight: 500;
   font-size: 16px;
-  box-shadow: 0 1px 2px #2b241d0c;
+  box-shadow: 0 1px 2px #2f26170c;
   cursor: pointer;
   transition:
     border-color 0.15s ease,
@@ -141,7 +143,7 @@ h1 {
 }
 .onboard:hover {
   background: #fffefb;
-  border-color: #d1a98c;
+  border-color: #d4b25c;
 }
 .onboard > span {
   text-align: left;
@@ -149,20 +151,20 @@ h1 {
 .install {
   margin: 10px 0 0;
   font-size: 14px;
-  color: #6b5f52;
+  color: #6e6149;
 }
 .install-command {
   padding: 2px 8px;
-  border: 1px solid #e2dad0;
+  border: 1px solid #e6dcc6;
   border-radius: 6px;
   background: #fff;
-  color: #1f1a15;
+  color: #241d11;
   font-family: "SFMono-Regular", Consolas, monospace;
   font-size: 13px;
   cursor: pointer;
 }
 .install-command:hover {
-  border-color: #d1a98c;
+  border-color: #d4b25c;
 }
 .install-command code {
   font: inherit;
@@ -185,10 +187,10 @@ h1 {
 }
 .metric-switch button {
   padding: 6px 12px;
-  border: 1px solid #e2dad0;
+  border: 1px solid #e6dcc6;
   border-radius: 999px;
   background: #fffef9;
-  color: #6b5f52;
+  color: #6e6149;
   font: inherit;
   font-size: 13px;
   font-weight: 500;
@@ -199,18 +201,18 @@ h1 {
     color 0.15s ease;
 }
 .metric-switch button:hover {
-  border-color: #d1a98c;
-  color: #2b241d;
+  border-color: #d4b25c;
+  color: #2f2617;
 }
 .metric-switch button[aria-pressed="true"] {
-  background: #2b241d;
-  border-color: #2b241d;
-  color: #faf7f1;
+  background: #2f2617;
+  border-color: #2f2617;
+  color: #faf8f1;
 }
 .bench-chart {
   margin: 0;
   background: #fffef9;
-  border: 1px solid #e7dfd4;
+  border: 1px solid #eae2ce;
   border-radius: 14px;
   padding: 16px 24px;
 }
@@ -223,7 +225,7 @@ h1 {
 }
 .bench-chart figcaption > span {
   font-size: 13px;
-  color: #77695a;
+  color: #796b52;
 }
 h2 {
   font-size: 18px;
@@ -233,7 +235,7 @@ h2 {
 .lib-group + .lib-group {
   margin-top: 8px;
   padding-top: 8px;
-  border-top: 1px solid #efe8dd;
+  border-top: 1px solid #f1ead8;
 }
 .lib-heading {
   display: flex;
@@ -251,7 +253,7 @@ h3 {
   margin-left: 6px;
   font-size: 12px;
   font-weight: 400;
-  color: #77695a;
+  color: #796b52;
 }
 h3 a {
   text-decoration: none;
@@ -264,7 +266,7 @@ h3 a:hover {
   font-variant-numeric: tabular-nums;
 }
 .better {
-  color: #b5471c;
+  color: #8f6408;
 }
 .bar-row {
   display: grid;
@@ -277,18 +279,18 @@ h3 a:hover {
 }
 .bar-row code {
   font-size: 12.5px;
-  color: #6b5f52;
+  color: #6e6149;
 }
 .bar-row > span {
   text-align: right;
   font-size: 13.5px;
   font-variant-numeric: tabular-nums;
-  color: #54493e;
+  color: #574b37;
 }
 .bar-track {
   height: 11px;
   border-radius: 3px;
-  background: #f2ece2;
+  background: #f3ede0;
   overflow: hidden;
 }
 .bar {
@@ -297,28 +299,28 @@ h3 a:hover {
   transition: width 0.25s ease;
 }
 .bar.native {
-  background: #b5ada3;
+  background: #b8b0a0;
 }
 .bar.turbo {
-  background: #d9632c;
+  background: #d49b1a;
 }
 .typia-note {
   margin: 12px 0 0;
   padding-top: 10px;
-  border-top: 1px solid #efe8dd;
+  border-top: 1px solid #f1ead8;
   font-size: 12.5px;
   line-height: 1.45;
-  color: #77695a;
+  color: #796b52;
 }
 .typia-note code {
   font-size: 12px;
-  color: #54493e;
+  color: #574b37;
 }
 footer {
   padding: 20px 0 calc(48px + env(safe-area-inset-bottom, 0px));
   text-align: center;
   font-size: 13px;
-  color: #77695a;
+  color: #796b52;
 }
 footer a {
   text-decoration: none;
@@ -356,8 +358,13 @@ footer a:hover {
     letter-spacing: -1.1px;
   }
   .turbo-mark {
-    width: 64px;
-    height: 64px;
+    width: 68px;
+    height: 68px;
+  }
+  .turbo-mark img,
+  .turbo-mark canvas {
+    width: 56px;
+    height: 56px;
   }
   .tagline {
     font-size: 14px;
