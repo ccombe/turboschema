@@ -1,0 +1,542 @@
+/**
+ * Shared TypeScript AST transform and build-time schema evaluator for zod-do plugins.
+ *
+ * Strategy:
+ *  1. Parse source file with TypeScript's parser to find compile / compileJson /
+ *     compileStringify calls imported from "zod-do" (or configured packageName).
+ *  2. For each call site, compute the minimal transitive AST dependency slice needed
+ *     to evaluate the schema argument — so files importing `cloudflare:workers` or
+ *     DurableObject classes never fail during build-time evaluation.
+ *  3. Bundle the tiny slice via esbuild to a temp .mjs file and dynamically import it
+ *     in Node/Bun to obtain the live Zod v4 schema object.
+ *  4. Compile the schema via compileSchemaToCode() into a zero-eval, zero-zod module.
+ *  5. Rewrite the call site to import the compiled virtual module, and prune any
+ *     now-unreferenced non-exported schema imports / local consts so bundlers
+ *     tree-shake `zod` 100% out of the production bundle.
+ */
+
+import { createHash } from "node:crypto";
+import { rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import ts from "typescript";
+import {
+  compileSchemaToCode,
+  type CompileTarget,
+} from "../compiler/index.ts";
+
+export interface ZodDoTransformOptions {
+  /** Package name to intercept macro imports from (default: "zod-do"). */
+  readonly packageName?: string;
+  /** Runtime helper import specifier emitted in compiled modules (default: "zod-do/runtime"). */
+  readonly runtimeSpecifier?: string;
+  /** Virtual module prefix for generated compiled modules (default: "virtual:zod-do/"). */
+  readonly virtualPrefix?: string;
+  /** Optional custom esbuild resolveDir / alias map. */
+  readonly alias?: Record<string, string>;
+}
+
+export interface CompiledVirtualModule {
+  readonly id: string;
+  readonly code: string;
+}
+
+export interface TransformFileResult {
+  readonly code: string;
+  readonly virtualModules: ReadonlyArray<CompiledVirtualModule>;
+}
+
+const MACRO_TARGETS: Record<string, CompileTarget> = {
+  compile: "parser",
+  compileJson: "json",
+  compileStringify: "stringify",
+};
+
+interface MacroBinding {
+  readonly localName: string;
+  readonly target: CompileTarget;
+}
+
+interface MacroCallSite {
+  readonly callNode: ts.CallExpression;
+  readonly argNode: ts.Expression;
+  readonly target: CompileTarget;
+}
+
+interface TextEdit {
+  readonly start: number;
+  readonly end: number;
+  readonly replacement: string;
+}
+
+function findMacroImports(
+  sf: ts.SourceFile,
+  packageName: string,
+): {
+  named: Map<string, MacroBinding>;
+  namespaces: Set<string>;
+  importDecls: Set<ts.ImportDeclaration>;
+} {
+  const named = new Map<string, MacroBinding>();
+  const namespaces = new Set<string>();
+  const importDecls = new Set<ts.ImportDeclaration>();
+
+  for (const stmt of sf.statements) {
+    if (!ts.isImportDeclaration(stmt)) continue;
+    if (!ts.isStringLiteral(stmt.moduleSpecifier)) continue;
+    if (stmt.moduleSpecifier.text !== packageName) continue;
+    const clause = stmt.importClause;
+    if (!clause || clause.isTypeOnly) continue;
+
+    if (clause.namedBindings && ts.isNamedImports(clause.namedBindings)) {
+      let matched = false;
+      for (const spec of clause.namedBindings.elements) {
+        if (spec.isTypeOnly) continue;
+        const importedName = spec.propertyName ? spec.propertyName.text : spec.name.text;
+        const target = MACRO_TARGETS[importedName];
+        if (target) {
+          named.set(spec.name.text, { localName: spec.name.text, target });
+          matched = true;
+        }
+      }
+      if (matched) importDecls.add(stmt);
+    } else if (clause.namedBindings && ts.isNamespaceImport(clause.namedBindings)) {
+      namespaces.add(clause.namedBindings.name.text);
+      importDecls.add(stmt);
+    }
+  }
+
+  return { named, namespaces, importDecls };
+}
+
+function findMacroCalls(
+  sf: ts.SourceFile,
+  named: Map<string, MacroBinding>,
+  namespaces: Set<string>,
+): MacroCallSite[] {
+  const calls: MacroCallSite[] = [];
+
+  function walk(node: ts.Node): void {
+    if (ts.isCallExpression(node) && node.arguments.length >= 1) {
+      const expr = node.expression;
+      let target: CompileTarget | undefined;
+      if (ts.isIdentifier(expr)) {
+        target = named.get(expr.text)?.target;
+      } else if (
+        ts.isPropertyAccessExpression(expr) &&
+        ts.isIdentifier(expr.expression) &&
+        namespaces.has(expr.expression.text)
+      ) {
+        target = MACRO_TARGETS[expr.name.text];
+      }
+      if (target) {
+        calls.push({
+          callNode: node,
+          argNode: node.arguments[0]!,
+          target,
+        });
+        return;
+      }
+    }
+    ts.forEachChild(node, walk);
+  }
+
+  walk(sf);
+  return calls;
+}
+
+/**
+ * Collects identifier names referenced as values inside a node (ignoring property access
+ * right-hand names, type positions, and locally declared parameter/variable names).
+ */
+function collectReferencedIdentifiers(root: ts.Node): Set<string> {
+  const refs = new Set<string>();
+  const locals = new Set<string>();
+
+  function collectBindingNames(name: ts.BindingName): void {
+    if (ts.isIdentifier(name)) {
+      locals.add(name.text);
+    } else if (ts.isObjectBindingPattern(name) || ts.isArrayBindingPattern(name)) {
+      for (const el of name.elements) {
+        if (ts.isBindingElement(el)) collectBindingNames(el.name);
+      }
+    }
+  }
+
+  function walk(node: ts.Node): void {
+    if (ts.isTypeNode(node)) return;
+
+    if (
+      ts.isArrowFunction(node) ||
+      ts.isFunctionExpression(node) ||
+      ts.isFunctionDeclaration(node)
+    ) {
+      for (const param of node.parameters) collectBindingNames(param.name);
+    }
+    if (ts.isVariableDeclaration(node) && node !== root) {
+      collectBindingNames(node.name);
+    }
+
+    if (ts.isIdentifier(node)) {
+      const parent = node.parent;
+      if (
+        parent &&
+        ((ts.isPropertyAccessExpression(parent) && parent.name === node) ||
+          (ts.isPropertyAssignment(parent) && parent.name === node) ||
+          (ts.isMethodDeclaration(parent) && parent.name === node) ||
+          (ts.isImportSpecifier(parent) && parent.propertyName === node) ||
+          (ts.isTypeReferenceNode(parent) && parent.typeName === node))
+      ) {
+        return;
+      }
+      refs.add(node.text);
+      return;
+    }
+
+    ts.forEachChild(node, walk);
+  }
+
+  walk(root);
+  for (const local of locals) refs.delete(local);
+  return refs;
+}
+
+interface TopLevelBinding {
+  readonly name: string;
+  readonly stmt: ts.Statement;
+  readonly declNode: ts.Node;
+  readonly exported: boolean;
+}
+
+function indexTopLevelBindings(sf: ts.SourceFile): Map<string, TopLevelBinding> {
+  const map = new Map<string, TopLevelBinding>();
+
+  function hasExportModifier(node: ts.Node): boolean {
+    if (!ts.canHaveModifiers(node)) return false;
+    return Boolean(ts.getModifiers(node)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword));
+  }
+
+  for (const stmt of sf.statements) {
+    if (ts.isImportDeclaration(stmt) && stmt.importClause && !stmt.importClause.isTypeOnly) {
+      const clause = stmt.importClause;
+      if (clause.name) {
+        map.set(clause.name.text, { name: clause.name.text, stmt, declNode: clause, exported: false });
+      }
+      if (clause.namedBindings) {
+        if (ts.isNamespaceImport(clause.namedBindings)) {
+          const n = clause.namedBindings.name.text;
+          map.set(n, { name: n, stmt, declNode: clause.namedBindings, exported: false });
+        } else if (ts.isNamedImports(clause.namedBindings)) {
+          for (const el of clause.namedBindings.elements) {
+            if (!el.isTypeOnly) {
+              map.set(el.name.text, { name: el.name.text, stmt, declNode: el, exported: false });
+            }
+          }
+        }
+      }
+    } else if (ts.isVariableStatement(stmt)) {
+      const exported = hasExportModifier(stmt);
+      for (const decl of stmt.declarationList.declarations) {
+        if (ts.isIdentifier(decl.name)) {
+          map.set(decl.name.text, { name: decl.name.text, stmt, declNode: decl, exported });
+        }
+      }
+    } else if (
+      (ts.isFunctionDeclaration(stmt) || ts.isClassDeclaration(stmt) || ts.isEnumDeclaration(stmt)) &&
+      stmt.name
+    ) {
+      map.set(stmt.name.text, {
+        name: stmt.name.text,
+        stmt,
+        declNode: stmt,
+        exported: hasExportModifier(stmt),
+      });
+    }
+  }
+
+  return map;
+}
+
+/**
+ * Extracts a minimal self-contained TypeScript slice that evaluates `argNode`,
+ * excluding unrelated Durable Object classes or runtime imports like `cloudflare:workers`.
+ */
+function buildEvaluationSlice(
+  sf: ts.SourceFile,
+  sourceText: string,
+  argNode: ts.Expression,
+  bindings: Map<string, TopLevelBinding>,
+): { sliceCode: string; usedTopLevelNames: Set<string> } {
+  const neededStmts = new Set<ts.Statement>();
+  const usedTopLevelNames = new Set<string>();
+  const worklist = Array.from(collectReferencedIdentifiers(argNode));
+  const visited = new Set<string>();
+
+  while (worklist.length > 0) {
+    const name = worklist.pop()!;
+    if (visited.has(name)) continue;
+    visited.add(name);
+
+    const binding = bindings.get(name);
+    if (!binding) continue;
+
+    usedTopLevelNames.add(name);
+    if (!neededStmts.has(binding.stmt)) {
+      neededStmts.add(binding.stmt);
+      if (!ts.isImportDeclaration(binding.stmt)) {
+        for (const dep of collectReferencedIdentifiers(binding.stmt)) {
+          if (!visited.has(dep)) worklist.push(dep);
+        }
+      }
+    }
+  }
+
+  // Emit statements in original source order, stripping `export` modifiers to keep slice clean
+  const lines: string[] = [];
+  for (const stmt of sf.statements) {
+    if (!neededStmts.has(stmt)) continue;
+    let text = sourceText.slice(stmt.getStart(sf), stmt.getEnd());
+    if (!ts.isImportDeclaration(stmt)) {
+      text = text.replace(/^export\s+(?:default\s+)?/, "");
+    }
+    lines.push(text);
+  }
+
+  const argText = sourceText.slice(argNode.getStart(sf), argNode.getEnd());
+  lines.push(`export default (${argText});`);
+
+  return { sliceCode: lines.join("\n"), usedTopLevelNames };
+}
+
+/**
+ * Evaluates a TypeScript schema slice using esbuild + native dynamic import().
+ * Keeps bare packages (like `zod`) external so Node/Bun resolves them cleanly from node_modules,
+ * while bundling relative `.ts` files into the temp `.mjs` file.
+ */
+async function evaluateSchemaSlice(
+  sliceCode: string,
+  sourceFilePath: string,
+  alias?: Record<string, string>,
+): Promise<unknown> {
+  const esbuild = await import("esbuild");
+  const resolveDir = dirname(resolve(sourceFilePath));
+  const hash = createHash("sha256")
+    .update(sourceFilePath)
+    .update("\0")
+    .update(sliceCode)
+    .digest("hex")
+    .slice(0, 16);
+
+  const outFile = join(tmpdir(), `zod-do-eval-${process.pid}-${hash}-${Date.now()}.mjs`);
+
+  try {
+    const result = await esbuild.build({
+      stdin: {
+        contents: sliceCode,
+        resolveDir,
+        sourcefile: sourceFilePath,
+        loader: sourceFilePath.endsWith(".tsx") ? "tsx" : "ts",
+      },
+      bundle: true,
+      format: "esm",
+      platform: "node",
+      target: "es2022",
+      nodePaths: [join(process.cwd(), "node_modules")],
+      write: false,
+      ...(alias ? { alias } : {}),
+    });
+
+    const js = result.outputFiles[0]?.text;
+    if (!js) {
+      throw new Error("[zod-do] esbuild produced empty output while evaluating schema slice");
+    }
+    await writeFile(outFile, js, "utf8");
+    const mod = (await import(pathToFileURL(outFile).href)) as { default: unknown };
+    return mod.default;
+  } finally {
+    await rm(outFile, { force: true }).catch(() => {});
+  }
+}
+
+/**
+ * Counts remaining identifier references outside the replaced call-site spans
+ * so we can safely prune dead local schema bindings and dead schema/zod imports.
+ */
+function collectRemainingRefs(
+  sf: ts.SourceFile,
+  excludedSpans: ReadonlyArray<{ start: number; end: number }>,
+  prunedStmts: Set<ts.Statement>,
+): Set<string> {
+  const refs = new Set<string>();
+
+  function isExcluded(node: ts.Node): boolean {
+    const start = node.getStart(sf);
+    const end = node.getEnd();
+    return excludedSpans.some((s) => start >= s.start && end <= s.end);
+  }
+
+  function walk(node: ts.Node): void {
+    if (ts.isStatement(node) && prunedStmts.has(node)) return;
+    if (ts.isImportDeclaration(node)) return;
+    if (ts.isTypeNode(node)) return;
+    if (isExcluded(node)) return;
+
+    if (ts.isIdentifier(node)) {
+      const parent = node.parent;
+      if (
+        parent &&
+        ((ts.isPropertyAccessExpression(parent) && parent.name === node) ||
+          (ts.isPropertyAssignment(parent) && parent.name === node) ||
+          (ts.isVariableDeclaration(parent) && parent.name === node) ||
+          (ts.isFunctionDeclaration(parent) && parent.name === node) ||
+          (ts.isClassDeclaration(parent) && parent.name === node))
+      ) {
+        return;
+      }
+      refs.add(node.text);
+      return;
+    }
+
+    ts.forEachChild(node, walk);
+  }
+
+  walk(sf);
+  return refs;
+}
+
+function applyTextEdits(source: string, edits: TextEdit[]): string {
+  const sorted = [...edits].sort((a, b) => b.start - a.start);
+  let out = source;
+  for (const edit of sorted) {
+    out = out.slice(0, edit.start) + edit.replacement + out.slice(edit.end);
+  }
+  return out;
+}
+
+export async function transformSource(
+  sourceText: string,
+  filePath: string,
+  options: ZodDoTransformOptions = {},
+): Promise<TransformFileResult | null> {
+  const packageName = options.packageName ?? "zod-do";
+  const runtimeSpecifier = options.runtimeSpecifier ?? "zod-do/runtime";
+  const virtualPrefix = options.virtualPrefix ?? "virtual:zod-do/";
+
+  // Fast pre-check: skip files that don't import from packageName
+  if (!sourceText.includes(packageName)) return null;
+
+  const scriptKind = filePath.endsWith(".tsx")
+    ? ts.ScriptKind.TSX
+    : filePath.endsWith(".jsx")
+      ? ts.ScriptKind.JSX
+      : filePath.endsWith(".js") || filePath.endsWith(".mjs")
+        ? ts.ScriptKind.JS
+        : ts.ScriptKind.TS;
+
+  const sf = ts.createSourceFile(filePath, sourceText, ts.ScriptTarget.ESNext, true, scriptKind);
+  const { named, namespaces, importDecls } = findMacroImports(sf, packageName);
+  if (named.size === 0 && namespaces.size === 0) return null;
+
+  const calls = findMacroCalls(sf, named, namespaces);
+  if (calls.length === 0) return null;
+
+  const bindings = indexTopLevelBindings(sf);
+  const virtualModules: CompiledVirtualModule[] = [];
+  const edits: TextEdit[] = [];
+  const prependedImports: string[] = [];
+  const excludedSpans: Array<{ start: number; end: number }> = [];
+  const candidatePruneNames = new Set<string>();
+
+  for (let i = 0; i < calls.length; i++) {
+    const call = calls[i]!;
+    const { sliceCode, usedTopLevelNames } = buildEvaluationSlice(
+      sf,
+      sourceText,
+      call.argNode,
+      bindings,
+    );
+    for (const name of usedTopLevelNames) candidatePruneNames.add(name);
+
+    const schema = await evaluateSchemaSlice(sliceCode, filePath, options.alias);
+    const compiled = compileSchemaToCode(schema, {
+      target: call.target,
+      runtimeSpecifier,
+    });
+
+    const hash = createHash("sha256")
+      .update(call.target)
+      .update("\0")
+      .update(compiled.code)
+      .digest("hex")
+      .slice(0, 14);
+    const virtualId = `${virtualPrefix}${call.target}-${hash}.js`;
+    const localVar = `__zodDo_${i}`;
+
+    virtualModules.push({ id: virtualId, code: compiled.code });
+    prependedImports.push(`import ${localVar} from ${JSON.stringify(virtualId)};`);
+
+    const start = call.callNode.getStart(sf);
+    const end = call.callNode.getEnd();
+    excludedSpans.push({ start, end });
+    edits.push({ start, end, replacement: localVar });
+  }
+
+  // Iteratively prune non-exported local schema declarations & imports that were ONLY
+  // used by replaced compile() calls, so bundlers can tree-shake `zod` 100% cleanly.
+  const prunedStmts = new Set<ts.Statement>();
+  let changed = true;
+  while (changed) {
+    changed = false;
+    const remaining = collectRemainingRefs(sf, excludedSpans, prunedStmts);
+
+    for (const stmt of sf.statements) {
+      if (prunedStmts.has(stmt)) continue;
+
+      if (ts.isVariableStatement(stmt)) {
+        const hasExport =
+          ts.canHaveModifiers(stmt) &&
+          Boolean(ts.getModifiers(stmt)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword));
+        if (hasExport) continue;
+        if (stmt.declarationList.declarations.length !== 1) continue;
+        const decl = stmt.declarationList.declarations[0]!;
+        if (!ts.isIdentifier(decl.name)) continue;
+        const name = decl.name.text;
+        if (candidatePruneNames.has(name) && !remaining.has(name)) {
+          prunedStmts.add(stmt);
+          changed = true;
+        }
+      } else if (ts.isImportDeclaration(stmt) && stmt.importClause && !stmt.importClause.isTypeOnly) {
+        // Check if EVERY runtime binding imported by this declaration is unused
+        // (and at least one was either a macro import or a schema dependency).
+        const importedNames: string[] = [];
+        const clause = stmt.importClause;
+        if (clause.name) importedNames.push(clause.name.text);
+        if (clause.namedBindings) {
+          if (ts.isNamespaceImport(clause.namedBindings)) {
+            importedNames.push(clause.namedBindings.name.text);
+          } else if (ts.isNamedImports(clause.namedBindings)) {
+            for (const el of clause.namedBindings.elements) {
+              if (!el.isTypeOnly) importedNames.push(el.name.text);
+            }
+          }
+        }
+        if (importedNames.length === 0) continue;
+
+        const isRelevantImport =
+          importDecls.has(stmt) || importedNames.some((n) => candidatePruneNames.has(n));
+        if (isRelevantImport && importedNames.every((n) => !remaining.has(n))) {
+          prunedStmts.add(stmt);
+          changed = true;
+        }
+      }
+    }
+  }
+
+  for (const stmt of prunedStmts) {
+    edits.push({ start: stmt.getStart(sf), end: stmt.getEnd(), replacement: "" });
+  }
+
+  const transformed = `${prependedImports.join("\n")}\n${applyTextEdits(sourceText, edits)}`;
+  return { code: transformed, virtualModules };
+}
