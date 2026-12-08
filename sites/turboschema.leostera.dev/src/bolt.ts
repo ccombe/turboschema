@@ -20,11 +20,11 @@ export const MARK = {
   spark: "#f7da73",
 } as const;
 
-export const BOLT_PATH = "M56 12 24 52h20l-6 32 34-43H51l5-29Z";
-export const SHADE_PATH = "M51 41h21L38 84l6-32h7V41Z";
-export const SHINE_PATH = "M55 15 28 50h10l15-24 2-11Z";
+export const BOLT_PATH = "M57 6 20 53h23l-7 37 40-50H52l5-34Z";
+export const SHADE_PATH = "M52 40h24L36 90l7-37h9V40Z";
+export const SHINE_PATH = "M56 10 25 50h11l18-27 2-13Z";
 export const GLINT_PATH =
-  "M77 17c.6 3.2 1.6 4.2 4.8 4.8-3.2.6-4.2 1.6-4.8 4.8-.6-3.2-1.6-4.2-4.8-4.8 3.2-.6 4.2-1.6 4.8-4.8Z";
+  "M81 12c.6 3.2 1.6 4.2 4.8 4.8-3.2.6-4.2 1.6-4.8 4.8-.6-3.2-1.6-4.2-4.8-4.8 3.2-.6 4.2-1.6 4.8-4.8Z";
 
 export interface Entrance {
   /** Forked leader lightning from the sky before/during impact (0..1). */
@@ -303,15 +303,15 @@ function drawBurst(ctx: CanvasRenderingContext2D, progress: number): void {
   ctx.lineJoin = "round";
   ctx.globalAlpha = fade;
 
-  // Ground impact shock-sparks fanning out from tip (38, 84)
+  // Ground impact shock-sparks fanning out from tip (36, 90)
   const spread = 6 + progress * 24;
   const len = 6 + (1 - progress) * 5;
   const groundAngles = [-Math.PI * 0.88, -Math.PI * 0.72, -Math.PI * 0.28, -Math.PI * 0.12];
   ctx.strokeStyle = MARK.ink;
   ctx.lineWidth = 2.4;
   for (const ang of groundAngles) {
-    const x1 = 38 + Math.cos(ang) * spread;
-    const y1 = 84 + Math.sin(ang) * (spread * 0.55);
+    const x1 = 36 + Math.cos(ang) * spread;
+    const y1 = 89 + Math.sin(ang) * (spread * 0.55);
     const x2 = x1 + Math.cos(ang) * len;
     const y2 = y1 + Math.sin(ang) * (len * 0.55);
     ctx.beginPath();
@@ -340,7 +340,7 @@ function drawBurst(ctx: CanvasRenderingContext2D, progress: number): void {
   ctx.strokeStyle = MARK.spark;
   ctx.lineWidth = 2.5 * fade;
   ctx.beginPath();
-  ctx.ellipse(38, 85, 8 + progress * 20, 2.5 + progress * 4, 0, 0, 2 * Math.PI);
+  ctx.ellipse(36, 90, 8 + progress * 20, 2.5 + progress * 4, 0, 0, 2 * Math.PI);
   ctx.stroke();
 
   ctx.restore();
@@ -381,8 +381,8 @@ function drawFace(
   ctx.fillStyle = MARK.blush;
   ctx.globalAlpha *= mood === "grin" ? 0.65 : 0.45;
   ctx.beginPath();
-  ctx.arc(38.5, 46.5, 2.1, 0, 2 * Math.PI);
-  ctx.arc(58.5, 46.5, 2.1, 0, 2 * Math.PI);
+  ctx.arc(38.5, 47.5, 2.1, 0, 2 * Math.PI);
+  ctx.arc(58.5, 47.5, 2.1, 0, 2 * Math.PI);
   ctx.fill();
   ctx.restore();
 
@@ -394,15 +394,15 @@ function drawFace(
   if (mood === "charge") {
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.moveTo(41, 40.8);
-    ctx.lineTo(45, 43);
-    ctx.lineTo(41, 45.2);
-    ctx.moveTo(56, 40.8);
-    ctx.lineTo(52, 43);
-    ctx.lineTo(56, 45.2);
+    ctx.moveTo(41, 41.8);
+    ctx.lineTo(45, 44);
+    ctx.lineTo(41, 46.2);
+    ctx.moveTo(56, 41.8);
+    ctx.lineTo(52, 44);
+    ctx.lineTo(56, 46.2);
     ctx.stroke();
     ctx.beginPath();
-    ctx.arc(48.5, 48.6, 1.8, 0, 2 * Math.PI);
+    ctx.arc(48.5, 49.6, 1.8, 0, 2 * Math.PI);
     ctx.fill();
     return;
   }
@@ -410,28 +410,28 @@ function drawFace(
   if (mood === "grin") {
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.moveTo(41, 43.8);
-    ctx.quadraticCurveTo(43.5, 39.8, 46, 43.8);
-    ctx.moveTo(51, 43.8);
-    ctx.quadraticCurveTo(53.5, 39.8, 56, 43.8);
+    ctx.moveTo(41, 44.8);
+    ctx.quadraticCurveTo(43.5, 40.8, 46, 44.8);
+    ctx.moveTo(51, 44.8);
+    ctx.quadraticCurveTo(53.5, 40.8, 56, 44.8);
     ctx.stroke();
     ctx.beginPath();
-    ctx.moveTo(44.5, 47.4);
-    ctx.quadraticCurveTo(48.5, 52.8, 52.5, 47.4);
-    ctx.quadraticCurveTo(48.5, 48.6, 44.5, 47.4);
+    ctx.moveTo(44.5, 48.4);
+    ctx.quadraticCurveTo(48.5, 53.8, 52.5, 48.4);
+    ctx.quadraticCurveTo(48.5, 49.6, 44.5, 48.4);
     ctx.fill();
     return;
   }
 
   ctx.beginPath();
-  ctx.ellipse(43.5, 43, 2.3, 2.3 * eyeOpen, 0, 0, 2 * Math.PI);
-  ctx.ellipse(53.5, 43, 2.3, 2.3 * eyeOpen, 0, 0, 2 * Math.PI);
+  ctx.ellipse(43.5, 44, 2.2, 2.2 * eyeOpen, 0, 0, 2 * Math.PI);
+  ctx.ellipse(53.5, 44, 2.2, 2.2 * eyeOpen, 0, 0, 2 * Math.PI);
   ctx.fill();
 
   ctx.lineWidth = 2;
   ctx.beginPath();
-  ctx.moveTo(46, 48);
-  ctx.quadraticCurveTo(48.5, 51.2, 51, 48);
+  ctx.moveTo(46, 49);
+  ctx.quadraticCurveTo(48.5, 52.2, 51, 49);
   ctx.stroke();
 }
 
@@ -456,11 +456,11 @@ export function draw(
     ctx.save();
     ctx.globalAlpha = ent.alpha;
 
-    // Anchor squash-and-stretch near the strike tip (42, 82) so landing feels planted!
-    ctx.translate(42 + ent.dx + pose.dx, 82 + ent.dy + pose.dy);
+    // Anchor squash-and-stretch near the strike tip (40, 88) so landing feels planted!
+    ctx.translate(40 + ent.dx + pose.dx, 88 + ent.dy + pose.dy);
     ctx.rotate(pose.tilt);
     ctx.scale(ent.scaleX * pose.scaleX, ent.scaleY * pose.scaleY);
-    ctx.translate(-42, -82);
+    ctx.translate(-40, -88);
 
     ctx.fillStyle = MARK.fill;
     ctx.fill(shapes.bolt);
@@ -515,10 +515,10 @@ export function draw(
   const gScale = ent.glint * pose.glintScale;
   if (gScale > 0.02) {
     ctx.save();
-    ctx.translate(77, 21.8);
+    ctx.translate(81, 16.8);
     ctx.rotate(pose.glintSpin);
     ctx.scale(gScale, gScale);
-    ctx.translate(-77, -21.8);
+    ctx.translate(-81, -16.8);
     ctx.fillStyle = MARK.spark;
     ctx.strokeStyle = MARK.ink;
     ctx.lineWidth = 1.3;

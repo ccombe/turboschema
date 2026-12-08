@@ -25,15 +25,18 @@ describe("turboschema.leostera.dev worker", () => {
     expect(await res.text()).toBe("<html>ok</html>");
   });
 
-  test("benchmark dataset covers all 5 metrics with valid multipliers", () => {
-    expect(METRIC_ORDER).toEqual(["bundle", "heap", "rss", "parse", "invalid"]);
+  test("benchmark dataset covers Bundle Size, Speed, and Memory Use with valid multipliers", () => {
+    expect(METRIC_ORDER).toEqual(["bundle", "speed", "memory"]);
     for (const key of METRIC_ORDER) {
       const view = METRIC_VIEWS[key];
       expect(view.rows.length).toBe(5);
       for (const row of view.rows) {
-        expect(row.native).toBeGreaterThan(row.turbo);
-        expect(formatValue(row.turbo, view.unit)).toMatch(/(KB|ns)$/);
-        expect(formatRatio(row.native, row.turbo, view.verb)).toContain(view.verb);
+        expect(row.pairs.length).toBeGreaterThan(0);
+        for (const pair of row.pairs) {
+          expect(pair.native).toBeGreaterThan(pair.turbo);
+          expect(formatValue(pair.turbo, pair.unit)).toMatch(/(KB|ns)$/);
+          expect(formatRatio(pair.native, pair.turbo, pair.verb)).toContain(pair.verb);
+        }
       }
     }
   });

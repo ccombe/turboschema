@@ -48,8 +48,8 @@ code {
 .turbo-mark {
   display: grid;
   place-items: center;
-  width: 76px;
-  height: 76px;
+  width: 84px;
+  height: 84px;
   margin: 0 auto 4px;
   background: #f5edd3;
   border-radius: 44% 56% 52% 48% / 48% 45% 55% 52%;
@@ -59,8 +59,8 @@ code {
 .turbo-mark img,
 .turbo-mark canvas {
   display: block;
-  width: 64px;
-  height: 64px;
+  width: 74px;
+  height: 74px;
   transform: rotate(4deg);
 }
 h1 {
@@ -268,14 +268,20 @@ h3 a:hover {
 .better {
   color: #8f6408;
 }
+.pair-block + .pair-block {
+  margin-top: 6px;
+}
 .bar-row {
   display: grid;
-  grid-template-columns: 92px 1fr 78px;
+  grid-template-columns: 112px 1fr 76px;
   align-items: center;
   gap: 10px;
 }
 .bar-row + .bar-row {
-  margin-top: 4px;
+  margin-top: 3px;
+}
+.bars.multi .bar-track {
+  height: 9px;
 }
 .bar-row code {
   font-size: 12.5px;
@@ -358,13 +364,13 @@ footer a:hover {
     letter-spacing: -0.9px;
   }
   .turbo-mark {
-    width: 68px;
-    height: 68px;
+    width: 74px;
+    height: 74px;
   }
   .turbo-mark img,
   .turbo-mark canvas {
-    width: 56px;
-    height: 56px;
+    width: 64px;
+    height: 64px;
   }
   .tagline {
     font-size: 14px;
@@ -388,7 +394,7 @@ footer a:hover {
     gap: 2px;
   }
   .bar-row {
-    grid-template-columns: 84px 1fr 70px;
+    grid-template-columns: 100px 1fr 68px;
     gap: 8px;
   }
 }

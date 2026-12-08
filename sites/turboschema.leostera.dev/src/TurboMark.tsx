@@ -16,6 +16,6 @@ export function TurboMark() {
     return animateBolt(element, ctx);
   }, []);
 
-  if (plain) return <img src="/turboschema.svg" width="64" height="64" alt="" aria-hidden="true" />;
-  return <canvas ref={canvas} width="64" height="64" aria-hidden="true" />;
+  if (plain) return <img src="/turboschema.svg" width="74" height="74" alt="" aria-hidden="true" />;
+  return <canvas ref={canvas} width="74" height="74" aria-hidden="true" />;
 }

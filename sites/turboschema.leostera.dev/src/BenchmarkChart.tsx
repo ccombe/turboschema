@@ -1,4 +1,4 @@
-import { formatRatio, formatValue, type MetricView } from "./benchmarks";
+import { formatMultiplier, formatRatio, formatValue, type MetricView } from "./benchmarks";
 
 export function BenchmarkChart({ view }: { view: MetricView }) {
   return (
@@ -8,11 +8,13 @@ export function BenchmarkChart({ view }: { view: MetricView }) {
         <span>{view.subtitle}</span>
       </figcaption>
       {view.rows.map((row) => {
-        const turboPct = Math.max(1.5, (row.turbo / row.native) * 100);
-        const bars = [
-          { label: "native", value: row.native, pct: 100, kind: "native" },
-          { label: "turboschema", value: row.turbo, pct: turboPct, kind: "turbo" },
-        ];
+        const single = row.pairs.length === 1;
+        const summary = single
+          ? formatRatio(row.pairs[0].native, row.pairs[0].turbo, row.pairs[0].verb)
+          : row.pairs
+              .map((p) => `${formatMultiplier(p.native, p.turbo)} ${p.label}`)
+              .join(" · ");
+
         return (
           <section className="lib-group" key={row.id}>
             <div className="lib-heading">
@@ -20,18 +22,31 @@ export function BenchmarkChart({ view }: { view: MetricView }) {
                 <a href={row.url}>{row.name}</a>
                 {row.note && <small className="lib-note">{row.note}</small>}
               </h3>
-              <span className="better">{formatRatio(row.native, row.turbo, view.verb)}</span>
+              <span className="better">{summary}</span>
             </div>
-            <div className="bars">
-              {bars.map((bar) => (
-                <div className="bar-row" key={bar.label}>
-                  <code>{bar.label}</code>
-                  <div className="bar-track">
-                    <div className={`bar ${bar.kind}`} style={{ width: `${bar.pct}%` }} />
+            <div className={single ? "bars" : "bars multi"}>
+              {row.pairs.map((pair) => {
+                const turboPct = Math.max(1.5, (pair.turbo / pair.native) * 100);
+                const prefix = single ? "" : `${pair.label} · `;
+                return (
+                  <div className="pair-block" key={pair.label}>
+                    <div className="bar-row">
+                      <code>{`${prefix}native`}</code>
+                      <div className="bar-track">
+                        <div className="bar native" style={{ width: "100%" }} />
+                      </div>
+                      <span>{formatValue(pair.native, pair.unit)}</span>
+                    </div>
+                    <div className="bar-row">
+                      <code>{`${prefix}turbo`}</code>
+                      <div className="bar-track">
+                        <div className="bar turbo" style={{ width: `${turboPct}%` }} />
+                      </div>
+                      <span>{formatValue(pair.turbo, pair.unit)}</span>
+                    </div>
                   </div>
-                  <span>{formatValue(bar.value, view.unit)}</span>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </section>
         );

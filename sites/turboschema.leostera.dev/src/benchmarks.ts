@@ -1,15 +1,22 @@
 import libraries from "./libraries.json";
 
-export type MetricKey = "bundle" | "heap" | "rss" | "parse" | "invalid";
+export type MetricKey = "bundle" | "speed" | "memory";
 export type LibraryId = keyof typeof libraries;
+
+export interface ComparisonPair {
+  readonly label: string;
+  readonly native: number;
+  readonly turbo: number;
+  readonly unit: "kb" | "ns";
+  readonly verb: "smaller" | "less" | "faster";
+}
 
 export interface LibraryRow {
   readonly id: LibraryId;
   readonly name: string;
   readonly url: string;
-  readonly native: number;
-  readonly turbo: number;
   readonly note?: string;
+  readonly pairs: readonly ComparisonPair[];
 }
 
 export interface MetricView {
@@ -17,14 +24,16 @@ export interface MetricView {
   readonly label: string;
   readonly heading: string;
   readonly subtitle: string;
-  readonly verb: "smaller" | "less" | "faster";
-  readonly unit: "kb" | "ns";
   readonly rows: readonly LibraryRow[];
 }
 
-function row(id: LibraryId, native: number, turbo: number, note?: string): LibraryRow {
+function row(
+  id: LibraryId,
+  pairs: readonly ComparisonPair[],
+  note?: string,
+): LibraryRow {
   const lib = libraries[id];
-  return { id, name: lib.name, url: lib.url, native, turbo, note };
+  return { id, name: lib.name, url: lib.url, note, pairs };
 }
 
 /**
@@ -35,82 +44,76 @@ function row(id: LibraryId, native: number, turbo: number, note?: string): Libra
 export const METRIC_VIEWS: Record<MetricKey, MetricView> = {
   bundle: {
     key: "bundle",
-    label: "Bundle",
-    heading: "Gzipped bundle",
-    subtitle: "native = 100% · workerd V8",
-    verb: "smaller",
-    unit: "kb",
+    label: "Bundle Size",
+    heading: "Bundle Size",
+    subtitle: "gzipped production bundle · native = 100% · workerd V8",
     rows: [
-      row("zod", 92.36, 2.24),
-      row("valibot", 2.86, 2.15),
-      row("arktype", 121.53, 2.22, "drops eval"),
-      row("effect", 56.34, 1.82, "drops eval"),
-      row("yup", 13.64, 1.56, "patch[3]"),
+      row("zod", [{ label: "gzip", native: 92.36, turbo: 2.24, unit: "kb", verb: "smaller" }]),
+      row("valibot", [{ label: "gzip", native: 2.86, turbo: 2.15, unit: "kb", verb: "smaller" }]),
+      row("arktype", [{ label: "gzip", native: 121.53, turbo: 2.22, unit: "kb", verb: "smaller" }], "drops eval"),
+      row("effect", [{ label: "gzip", native: 56.34, turbo: 1.82, unit: "kb", verb: "smaller" }], "drops eval"),
+      row("yup", [{ label: "gzip", native: 13.64, turbo: 1.56, unit: "kb", verb: "smaller" }], "patch[3]"),
     ],
   },
-  heap: {
-    key: "heap",
-    label: "V8 heap",
-    heading: "Cold V8 heap Δ",
-    subtitle: "CDP Runtime.getHeapUsage vs empty Worker",
-    verb: "less",
-    unit: "kb",
+  speed: {
+    key: "speed",
+    label: "Speed",
+    heading: "Speed",
+    subtitle: "valid safeParse & invalid rejection · lower is faster",
     rows: [
-      row("zod", 1786.0, 16.5),
-      row("valibot", 88.8, 16.1),
-      row("arktype", 1533.5, 16.7),
-      row("effect", 1462.2, 14.1),
-      row("yup", 324.6, 13.0, "patch[3]"),
+      row("zod", [
+        { label: "valid", native: 475.6, turbo: 19.9, unit: "ns", verb: "faster" },
+        { label: "invalid", native: 1291.1, turbo: 9.6, unit: "ns", verb: "faster" },
+      ]),
+      row("valibot", [
+        { label: "valid", native: 403.7, turbo: 20.7, unit: "ns", verb: "faster" },
+        { label: "invalid", native: 517.5, turbo: 9.5, unit: "ns", verb: "faster" },
+      ]),
+      row("arktype", [
+        { label: "valid", native: 291.1, turbo: 27.1, unit: "ns", verb: "faster" },
+        { label: "invalid", native: 156.5, turbo: 9.4, unit: "ns", verb: "faster" },
+      ]),
+      row("effect", [
+        { label: "valid", native: 687.8, turbo: 10.3, unit: "ns", verb: "faster" },
+        { label: "invalid", native: 3124.7, turbo: 12.4, unit: "ns", verb: "faster" },
+      ]),
+      row("yup", [
+        { label: "valid", native: 12826.3, turbo: 63.6, unit: "ns", verb: "faster" },
+        { label: "invalid", native: 12738.7, turbo: 12.2, unit: "ns", verb: "faster" },
+      ], "patch[3]"),
     ],
   },
-  rss: {
-    key: "rss",
-    label: "OS RSS",
-    heading: "OS RSS Δ / isolate",
-    subtitle: "16-isolate cold boot median vs empty Worker",
-    verb: "less",
-    unit: "kb",
+  memory: {
+    key: "memory",
+    label: "Memory Use",
+    heading: "Memory Use",
+    subtitle: "cold V8 heap Δ & 16-isolate OS RSS Δ vs empty Worker",
     rows: [
-      row("zod", 6698, 12),
-      row("valibot", 107, 61),
-      row("arktype", 4488, 8),
-      row("effect", 4605, 8),
-      row("yup", 503, 7, "patch[3]"),
-    ],
-  },
-  parse: {
-    key: "parse",
-    label: "Parse",
-    heading: "safeParse latency",
-    subtitle: "valid cursor (patch[3] for Yup) · lower is faster",
-    verb: "faster",
-    unit: "ns",
-    rows: [
-      row("zod", 475.6, 19.9),
-      row("valibot", 403.7, 20.7),
-      row("arktype", 291.1, 27.1),
-      row("effect", 687.8, 10.3),
-      row("yup", 12826.3, 63.6, "patch[3]"),
-    ],
-  },
-  invalid: {
-    key: "invalid",
-    label: "Invalid",
-    heading: "Invalid rejection",
-    subtitle: "fail-fast rejection path · lower is faster",
-    verb: "faster",
-    unit: "ns",
-    rows: [
-      row("zod", 1291.1, 9.6),
-      row("valibot", 517.5, 9.5),
-      row("arktype", 156.5, 9.4),
-      row("effect", 3124.7, 12.4),
-      row("yup", 12738.7, 12.2, "patch[3]"),
+      row("zod", [
+        { label: "V8 heap", native: 1786.0, turbo: 16.5, unit: "kb", verb: "less" },
+        { label: "OS RSS", native: 6698, turbo: 12, unit: "kb", verb: "less" },
+      ]),
+      row("valibot", [
+        { label: "V8 heap", native: 88.8, turbo: 16.1, unit: "kb", verb: "less" },
+        { label: "OS RSS", native: 107, turbo: 61, unit: "kb", verb: "less" },
+      ]),
+      row("arktype", [
+        { label: "V8 heap", native: 1533.5, turbo: 16.7, unit: "kb", verb: "less" },
+        { label: "OS RSS", native: 4488, turbo: 8, unit: "kb", verb: "less" },
+      ]),
+      row("effect", [
+        { label: "V8 heap", native: 1462.2, turbo: 14.1, unit: "kb", verb: "less" },
+        { label: "OS RSS", native: 4605, turbo: 8, unit: "kb", verb: "less" },
+      ]),
+      row("yup", [
+        { label: "V8 heap", native: 324.6, turbo: 13.0, unit: "kb", verb: "less" },
+        { label: "OS RSS", native: 503, turbo: 7, unit: "kb", verb: "less" },
+      ], "patch[3]"),
     ],
   },
 };
 
-export const METRIC_ORDER: readonly MetricKey[] = ["bundle", "heap", "rss", "parse", "invalid"];
+export const METRIC_ORDER: readonly MetricKey[] = ["bundle", "speed", "memory"];
 
 export function formatValue(value: number, unit: "kb" | "ns"): string {
   if (unit === "kb") {
@@ -122,8 +125,12 @@ export function formatValue(value: number, unit: "kb" | "ns"): string {
   return `${value.toFixed(1)} ns`;
 }
 
-export function formatRatio(native: number, turbo: number, verb: MetricView["verb"]): string {
+export function formatMultiplier(native: number, turbo: number): string {
   const ratio = native / turbo;
   const formatted = ratio >= 10 ? Math.round(ratio).toLocaleString("en-US") : ratio.toFixed(1);
-  return `${formatted}× ${verb}`;
+  return `${formatted}×`;
+}
+
+export function formatRatio(native: number, turbo: number, verb: ComparisonPair["verb"]): string {
+  return `${formatMultiplier(native, turbo)} ${verb}`;
 }

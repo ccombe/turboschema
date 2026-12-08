@@ -80,10 +80,11 @@ export default function App() {
             <TurboMark />
           </div>
           <h1 id="title">turboschema</h1>
-          <p className="tagline">bundle-time optimizing parser for zod, valibot &amp; more</p>
+          <p className="tagline">Drop-in optimising compiler for your existing schemas &amp; parsers</p>
           <p className="description">
-            Add one line to your bundler config. Keep writing Zod, Valibot, ArkType, Effect Schema,
-            Yup, or Typia—and ship zero-library, zero-eval parsers up to 67× faster in production.
+            With turboschema you can optimise your existing schemas at bundle-time, shipping up to
+            55× smaller schema code, that runs up to 202× faster, using up to 108× less memory —
+            without sacrificing great errors during development or testing.
           </p>
           <div className="onboard-action">
             <button
