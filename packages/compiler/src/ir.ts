@@ -28,6 +28,12 @@ export type StringCheckIR =
       readonly normalize: boolean;
     }
   | { readonly kind: "jwt"; readonly alg: string | undefined }
+  | { readonly kind: "ipv6" }
+  | { readonly kind: "cidrv6" }
+  | { readonly kind: "base64" }
+  | { readonly kind: "base64url" }
+  | { readonly kind: "credit_card" }
+  | { readonly kind: "iban" }
   | { readonly kind: "overwrite"; readonly op: "trim" | "toLowerCase" | "toUpperCase" };
 
 export type NumberFormatIR = "safeint" | "int32" | "uint32" | "float32" | "float64";
@@ -121,7 +127,7 @@ export type IRNode =
       readonly key: NodeId;
       readonly value: NodeId;
       readonly partial: boolean;
-      readonly requiredKeys: ReadonlyArray<string> | null;
+      readonly requiredKeys: ReadonlyArray<string | number> | null;
     }
   | { readonly kind: "set"; readonly value: NodeId; readonly checks: ReadonlyArray<SizeCheckIR> }
   | { readonly kind: "map"; readonly key: NodeId; readonly value: NodeId; readonly checks: ReadonlyArray<SizeCheckIR> }
@@ -140,6 +146,9 @@ export type IRNode =
   | { readonly kind: "intersection"; readonly left: NodeId; readonly right: NodeId }
   | { readonly kind: "pipe"; readonly in: NodeId; readonly out: NodeId };
 
+export type OptInKind = "optional" | "defaulted" | undefined;
+export type OptOutKind = "optional" | undefined;
+
 export interface CompiledIR {
   readonly rootId: NodeId;
   readonly nodes: ReadonlyArray<IRNode>;
@@ -149,6 +158,14 @@ export interface CompiledIR {
    * When false, strict containers can validate in-place with zero allocation!
    */
   readonly mutates: ReadonlyArray<boolean>;
+  /**
+   * Exact Zod v4 input optionality ladder per node ("defaulted" > "optional" > undefined).
+   */
+  readonly optin: ReadonlyArray<OptInKind>;
+  /**
+   * Exact Zod v4 output optionality per node ("optional" | undefined).
+   */
+  readonly optout: ReadonlyArray<OptOutKind>;
 }
 
 export class ZodOptCompileError extends Error {

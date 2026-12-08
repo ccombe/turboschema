@@ -3,8 +3,9 @@
  *
  * Uses a single module-level failure sentinel (_ERR) with lazy error-path unwinding
  * (_prop): happy paths allocate zero wrapper objects and zero path strings.
- * Pure strict containers run zero-copy, and pure primitive leaf checks are inlined
- * directly into object/array/tuple validators with dead helper elimination.
+ * Pure strict containers run zero-copy on plain objects/arrays, and pure primitive
+ * leaf checks are inlined directly into object/array/tuple validators with dead
+ * helper elimination.
  */
 
 import type {
@@ -59,7 +60,7 @@ function jsPropAssign(objExpr: string, key: string, valExpr: string): string {
 }
 
 function jsDynamicPropAssign(objExpr: string, keyExpr: string, valExpr: string): string {
-  return `if (${keyExpr} === "__proto__") Object.defineProperty(${objExpr}, "__proto__", { value: ${valExpr}, enumerable: true, configurable: true, writable: true }); else ${objExpr}[${keyExpr}] = ${valExpr};`;
+  return `if (${keyExpr} !== "__proto__") ${objExpr}[${keyExpr}] = ${valExpr};`;
 }
 
 function jsPrimitive(val: PrimitiveLiteral): string {
@@ -108,6 +109,22 @@ function jsRegexLiteral(spec: RegexSpec): string {
       i++;
       continue;
     }
+    if (ch === "\n") {
+      escaped += "\\n";
+      continue;
+    }
+    if (ch === "\r") {
+      escaped += "\\r";
+      continue;
+    }
+    if (ch === "\u2028") {
+      escaped += "\\u2028";
+      continue;
+    }
+    if (ch === "\u2029") {
+      escaped += "\\u2029";
+      continue;
+    }
     if (ch === "[") inClass = true;
     else if (ch === "]") inClass = false;
     else if (ch === "/" && !inClass) {
@@ -128,9 +145,10 @@ function isIntegerNumberFormat(checks: ReadonlyArray<NumberCheckIR>): boolean {
 }
 
 /**
- * True if node can validly accept `undefined` or replace `undefined` via default/prefault/catch.
+ * True if node can validly accept `undefined` as input (used for sparse-array hole
+ * materialization and safe omission of `key in v` on required non-proto inline leaves).
  */
-function mayAcceptMissing(
+function mayAcceptUndefined(
   nodes: ReadonlyArray<IRNode>,
   id: NodeId,
   visited = new Set<NodeId>(),
@@ -159,19 +177,42 @@ function mayAcceptMissing(
       return n.values.includes(undefined);
     case "readonly":
     case "nullable":
-      return mayAcceptMissing(nodes, n.inner, visited);
+    case "nonoptional":
+      return mayAcceptUndefined(nodes, n.inner, visited);
     case "pipe":
-      return mayAcceptMissing(nodes, n.in, visited);
+      return mayAcceptUndefined(nodes, n.in, visited);
     case "union":
-      return n.options.some((opt) => mayAcceptMissing(nodes, opt, visited));
+      return n.options.some((opt) => mayAcceptUndefined(nodes, opt, visited));
     case "intersection":
       return (
-        mayAcceptMissing(nodes, n.left, visited) &&
-        mayAcceptMissing(nodes, n.right, visited)
+        mayAcceptUndefined(nodes, n.left, visited) &&
+        mayAcceptUndefined(nodes, n.right, visited)
       );
     default:
       return false;
   }
+}
+
+/**
+ * True if a node can reject unrecognized/invalid object keys (strict objects and records),
+ * used for Zod v4 intersection key reconciliation.
+ */
+function canRejectKeys(
+  nodes: ReadonlyArray<IRNode>,
+  id: NodeId,
+  visited = new Set<NodeId>(),
+): boolean {
+  if (visited.has(id)) return false;
+  visited.add(id);
+  const n = nodes[id];
+  if (!n) return false;
+  if (n.kind === "object" && n.mode.kind === "strict") return true;
+  if (n.kind === "record") return true;
+  if (n.kind === "readonly") return canRejectKeys(nodes, n.inner, visited);
+  if (n.kind === "intersection") {
+    return canRejectKeys(nodes, n.left, visited) && canRejectKeys(nodes, n.right, visited);
+  }
+  return false;
 }
 
 class ParseEmitter {
@@ -188,6 +229,9 @@ class ParseEmitter {
   private readonly keySets = new Map<string, string>();
   private readonly calledFns = new Set<NodeId>();
   private readonly emittedFns = new Map<NodeId, string>();
+  private readonly calledNonStrictFns = new Set<NodeId>();
+  private readonly emittedNonStrictFns = new Map<NodeId, string>();
+  private usesNumKeyRegex = false;
 
   constructor(ir: CompiledIR) {
     this.ir = ir;
@@ -200,6 +244,37 @@ class ParseEmitter {
   private callFn(id: NodeId): string {
     this.calledFns.add(id);
     return `p_${id}`;
+  }
+
+  private callNonStrictFn(id: NodeId): string {
+    if (!canRejectKeys(this.ir.nodes, id)) return this.callFn(id);
+    this.calledNonStrictFns.add(id);
+    return `pn_${id}`;
+  }
+
+  private emitRejectsKeyExpr(id: NodeId, kVar: string): string {
+    const n = this.ir.nodes[id];
+    if (!n) return "false";
+    if (n.kind === "object" && n.mode.kind === "strict") {
+      const ks = this.addKeySet(n.properties.map((p) => p.key));
+      return `!${ks}.has(${kVar})`;
+    }
+    if (n.kind === "record") {
+      if (n.requiredKeys !== null && !n.partial) {
+        const ks = this.addKeySet(n.requiredKeys.map((k) => String(k)));
+        return `!${ks}.has(${kVar})`;
+      }
+      this.usesNumKeyRegex = true;
+      const keyFn = this.callFn(n.key);
+      return `(Object.hasOwn(v, ${kVar}) && ${kVar} !== "__proto__" && ${keyFn}(${kVar}) === _ERR && (!_NUM_KEY_RE.test(${kVar}) || ${keyFn}(Number(${kVar})) === _ERR))`;
+    }
+    if (n.kind === "readonly") {
+      return this.emitRejectsKeyExpr(n.inner, kVar);
+    }
+    if (n.kind === "intersection") {
+      return `(${this.emitRejectsKeyExpr(n.left, kVar)} && ${this.emitRejectsKeyExpr(n.right, kVar)})`;
+    }
+    return "false";
   }
 
   private addRegex(spec: RegexSpec): string {
@@ -229,10 +304,6 @@ class ParseEmitter {
     return name;
   }
 
-  /**
-   * Emits a pure fail-expression for an inlined leaf check.
-   * When `propSegExpr` is provided, sets _errMsg and unwinds the property segment immediately.
-   */
   private failStmt(msgExpr: string, propSegExpr?: string): string {
     if (propSegExpr) {
       this.useProp();
@@ -264,13 +335,22 @@ class ParseEmitter {
         for (const c of node.checks) {
           switch (c.kind) {
             case "min_length":
-              lines.push(`${indent}if (${vVar}.length < ${c.min}) ${this.failStmt(`"string length < ${c.min}"`, propSegExpr)}`);
+              this.runtimeImports.add("_codePointLength");
+              lines.push(
+                `${indent}if (${vVar}.length < ${c.min} || (${vVar}.length < ${c.min * 2} && _codePointLength(${vVar}) < ${c.min})) ${this.failStmt(`"string length < ${c.min}"`, propSegExpr)}`,
+              );
               break;
             case "max_length":
-              lines.push(`${indent}if (${vVar}.length > ${c.max}) ${this.failStmt(`"string length > ${c.max}"`, propSegExpr)}`);
+              this.runtimeImports.add("_codePointLength");
+              lines.push(
+                `${indent}if (${vVar}.length > ${c.max} && _codePointLength(${vVar}) > ${c.max}) ${this.failStmt(`"string length > ${c.max}"`, propSegExpr)}`,
+              );
               break;
             case "length_equals":
-              lines.push(`${indent}if (${vVar}.length !== ${c.length}) ${this.failStmt(`"string length !== ${c.length}"`, propSegExpr)}`);
+              this.runtimeImports.add("_codePointLength");
+              lines.push(
+                `${indent}if (${vVar}.length < ${c.length} || ${vVar}.length > ${c.length * 2} || _codePointLength(${vVar}) !== ${c.length}) ${this.failStmt(`"string length !== ${c.length}"`, propSegExpr)}`,
+              );
               break;
             case "starts_with":
               lines.push(`${indent}if (!${vVar}.startsWith(${jsString(c.prefix)})) ${this.failStmt('"expected prefix"', propSegExpr)}`);
@@ -294,6 +374,30 @@ class ParseEmitter {
               lines.push(`${indent}if (!_checkJwt(${vVar}, ${alg})) ${this.failStmt('"invalid jwt"', propSegExpr)}`);
               break;
             }
+            case "ipv6":
+              this.runtimeImports.add("_checkIPv6");
+              lines.push(`${indent}if (!_checkIPv6(${vVar})) ${this.failStmt('"invalid ipv6"', propSegExpr)}`);
+              break;
+            case "cidrv6":
+              this.runtimeImports.add("_checkCIDRv6");
+              lines.push(`${indent}if (!_checkCIDRv6(${vVar})) ${this.failStmt('"invalid cidrv6"', propSegExpr)}`);
+              break;
+            case "base64":
+              this.runtimeImports.add("_checkBase64");
+              lines.push(`${indent}if (!_checkBase64(${vVar})) ${this.failStmt('"invalid base64"', propSegExpr)}`);
+              break;
+            case "base64url":
+              this.runtimeImports.add("_checkBase64URL");
+              lines.push(`${indent}if (!_checkBase64URL(${vVar})) ${this.failStmt('"invalid base64url"', propSegExpr)}`);
+              break;
+            case "credit_card":
+              this.runtimeImports.add("_checkCreditCard");
+              lines.push(`${indent}if (!_checkCreditCard(${vVar})) ${this.failStmt('"invalid credit_card"', propSegExpr)}`);
+              break;
+            case "iban":
+              this.runtimeImports.add("_checkIban");
+              lines.push(`${indent}if (!_checkIban(${vVar})) ${this.failStmt('"invalid iban"', propSegExpr)}`);
+              break;
             case "url":
             case "overwrite":
               return null;
@@ -403,13 +507,22 @@ class ParseEmitter {
     for (const c of checks) {
       switch (c.kind) {
         case "min_length":
-          lines.push(`  if (v.length < ${c.min}) return _fail("string length < ${c.min}");`);
+          this.runtimeImports.add("_codePointLength");
+          lines.push(
+            `  if (v.length < ${c.min} || (v.length < ${c.min * 2} && _codePointLength(v) < ${c.min})) return _fail("string length < ${c.min}");`,
+          );
           break;
         case "max_length":
-          lines.push(`  if (v.length > ${c.max}) return _fail("string length > ${c.max}");`);
+          this.runtimeImports.add("_codePointLength");
+          lines.push(
+            `  if (v.length > ${c.max} && _codePointLength(v) > ${c.max}) return _fail("string length > ${c.max}");`,
+          );
           break;
         case "length_equals":
-          lines.push(`  if (v.length !== ${c.length}) return _fail("string length !== ${c.length}");`);
+          this.runtimeImports.add("_codePointLength");
+          lines.push(
+            `  if (v.length < ${c.length} || v.length > ${c.length * 2} || _codePointLength(v) !== ${c.length}) return _fail("string length !== ${c.length}");`,
+          );
           break;
         case "starts_with":
           lines.push(`  if (!v.startsWith(${jsString(c.prefix)})) return _fail("expected prefix");`);
@@ -443,6 +556,30 @@ class ParseEmitter {
           lines.push(`  if (!_checkJwt(v, ${alg})) return _fail("invalid jwt");`);
           break;
         }
+        case "ipv6":
+          this.runtimeImports.add("_checkIPv6");
+          lines.push(`  if (!_checkIPv6(v)) return _fail("invalid ipv6");`);
+          break;
+        case "cidrv6":
+          this.runtimeImports.add("_checkCIDRv6");
+          lines.push(`  if (!_checkCIDRv6(v)) return _fail("invalid cidrv6");`);
+          break;
+        case "base64":
+          this.runtimeImports.add("_checkBase64");
+          lines.push(`  if (!_checkBase64(v)) return _fail("invalid base64");`);
+          break;
+        case "base64url":
+          this.runtimeImports.add("_checkBase64URL");
+          lines.push(`  if (!_checkBase64URL(v)) return _fail("invalid base64url");`);
+          break;
+        case "credit_card":
+          this.runtimeImports.add("_checkCreditCard");
+          lines.push(`  if (!_checkCreditCard(v)) return _fail("invalid credit_card");`);
+          break;
+        case "iban":
+          this.runtimeImports.add("_checkIban");
+          lines.push(`  if (!_checkIban(v)) return _fail("invalid iban");`);
+          break;
         case "overwrite":
           lines.push(`  v = v.${c.op}();`);
           break;
@@ -572,27 +709,296 @@ class ParseEmitter {
     return lines;
   }
 
-  private emitSizeChecks(checks: ReadonlyArray<SizeCheckIR>, label: string): string[] {
+  private emitSizeChecks(checks: ReadonlyArray<SizeCheckIR>, label: string, targetVar = "v"): string[] {
     const lines: string[] = [];
     for (const c of checks) {
       switch (c.kind) {
         case "min_size":
-          lines.push(`  if (v.size < ${c.min}) return _fail("${label} size < ${c.min}");`);
+          lines.push(`  if (${targetVar}.size < ${c.min}) return _fail("${label} size < ${c.min}");`);
           break;
         case "max_size":
-          lines.push(`  if (v.size > ${c.max}) return _fail("${label} size > ${c.max}");`);
+          lines.push(`  if (${targetVar}.size > ${c.max}) return _fail("${label} size > ${c.max}");`);
           break;
         case "size_equals":
-          lines.push(`  if (v.size !== ${c.size}) return _fail("${label} size !== ${c.size}");`);
+          lines.push(`  if (${targetVar}.size !== ${c.size}) return _fail("${label} size !== ${c.size}");`);
           break;
       }
     }
     return lines;
   }
 
-  private emitNodeFn(id: NodeId, node: IRNode): string {
+  private emitObjectBody(
+    node: Extract<IRNode, { kind: "object" }>,
+    mut: boolean,
+    suppressStrict: boolean,
+  ): string[] {
+    const lines: string[] = [
+      `  if (typeof v !== "object" || v === null || Array.isArray(v)) return _fail("expected object");`,
+    ];
+
+    const effectiveMode =
+      suppressStrict && node.mode.kind === "strict" ? ({ kind: "strip" } as const) : node.mode;
+    const needsOutputObj = mut || effectiveMode.kind === "strip";
+    if (needsOutputObj) {
+      lines.push(`  const _o = {};`);
+    }
+
+    // Zod v4 deliberately skips "__proto__" in the shape loop (never validated, never copied),
+    // while keeping it in keySet so strict mode does not treat a declared "__proto__" as unrecognized.
+    const activeProps = node.properties.filter((p) => p.key !== "__proto__");
+    const propMeta = activeProps.map((prop) => {
+      const optin = this.ir.optin[prop.schema];
+      const optout = this.ir.optout[prop.schema];
+      const protoKey = PROTO_KEYS.has(prop.key);
+      const acceptsUndef = mayAcceptUndefined(this.ir.nodes, prop.schema);
+      return { prop, optin, optout, protoKey, acceptsUndef };
+    });
+
+    const allRequiredNonProto = propMeta.every((m) => m.optin === undefined && !m.protoKey);
+    const trackOwnCount = !needsOutputObj && effectiveMode.kind === "strict" && !allRequiredNonProto;
+    const hasProtoKey = !needsOutputObj && propMeta.some((m) => m.protoKey);
+    const needsSubValTracking = !needsOutputObj && activeProps.length > 0;
+
+    if (trackOwnCount) {
+      lines.push(`  let _kn = 0;`);
+    }
+    if (hasProtoKey) {
+      lines.push(`  let _inh = false;`);
+    }
+    if (needsSubValTracking) {
+      lines.push(`  let _ch = false;`);
+    }
+
+    if (activeProps.length > 0 || effectiveMode.kind === "catchall") {
+      this.useProp();
+    }
+
+    for (const [idx, { prop, optin, optout, protoKey, acceptsUndef }] of propMeta.entries()) {
+      const keyLit = jsString(prop.key);
+      const segLit = jsString(`.${prop.key}`);
+      const readExpr = jsPropAccess("v", prop.key);
+      const fVar = `_f${idx}`;
+      const pVar = `_p${idx}`;
+
+      // Fast path 1: required (`optin === undefined`), non-proto key, pure inlineable leaf rejecting undefined
+      const inlineLines =
+        optin === undefined && !protoKey && !acceptsUndef
+          ? this.tryEmitInlineLeaf(prop.schema, fVar, "  ", segLit)
+          : null;
+
+      if (inlineLines) {
+        lines.push(`  const ${fVar} = ${readExpr};`);
+        lines.push(...inlineLines);
+        if (trackOwnCount) lines.push(`  if (Object.hasOwn(v, ${keyLit})) _kn++;`);
+        if (needsOutputObj) lines.push(`  ${jsPropAssign("_o", prop.key, fVar)}`);
+        continue;
+      }
+
+      // Fast path 2: pure optional leaf (`optin === "optional" && optout === "optional"`), non-proto
+      const propNode = this.ir.nodes[prop.schema];
+      const optInlineLines =
+        !protoKey &&
+        optin === "optional" &&
+        optout === "optional" &&
+        propNode?.kind === "optional" &&
+        this.ir.mutates[propNode.inner] !== true
+          ? this.tryEmitInlineLeaf(propNode.inner, fVar, "    ", segLit)
+          : null;
+
+      if (optInlineLines) {
+        if (needsSubValTracking) {
+          lines.push(`  let ${fVar}; let ${pVar} = false;`);
+        }
+        lines.push(`  if (${keyLit} in v) {`);
+        if (needsSubValTracking) lines.push(`    ${pVar} = true;`);
+        if (trackOwnCount) lines.push(`    if (Object.hasOwn(v, ${keyLit})) _kn++;`);
+        lines.push(`    ${needsSubValTracking ? "" : "const "}${fVar} = ${readExpr};`);
+        lines.push(`    if (${fVar} !== undefined) {`);
+        lines.push(...optInlineLines.map((l) => `  ${l}`));
+        lines.push(`    }`);
+        if (needsOutputObj) lines.push(`    ${jsPropAssign("_o", prop.key, fVar)}`);
+        lines.push(`  }`);
+        continue;
+      }
+
+      // Fast path 3: required non-proto key rejecting undefined, calling sub-parser
+      if (optin === undefined && !protoKey && !acceptsUndef) {
+        lines.push(`  const _i${idx} = ${readExpr};`);
+        lines.push(`  const ${fVar} = ${this.callFn(prop.schema)}(_i${idx});`);
+        lines.push(`  if (${fVar} === _ERR) return _prop(${segLit});`);
+        if (needsSubValTracking) lines.push(`  if (${fVar} !== _i${idx}) _ch = true;`);
+        if (trackOwnCount) lines.push(`  if (Object.hasOwn(v, ${keyLit})) _kn++;`);
+        if (needsOutputObj) lines.push(`  ${jsPropAssign("_o", prop.key, fVar)}`);
+        continue;
+      }
+
+      // General exact Zod v4 handlePropertyResult cases
+      if (needsSubValTracking) {
+        lines.push(`  let ${fVar}; let ${pVar} = false;`);
+      }
+      if (optin === undefined) {
+        // Required key: MUST be present via `key in v`
+        lines.push(`  if (!(${keyLit} in v)) { _fail("missing required key"); return _prop(${segLit}); }`);
+        if (needsSubValTracking) lines.push(`  ${pVar} = true;`);
+        if (trackOwnCount) lines.push(`  if (Object.hasOwn(v, ${keyLit})) _kn++;`);
+        if (hasProtoKey && protoKey) lines.push(`  if (!Object.hasOwn(v, ${keyLit})) _inh = true;`);
+        lines.push(`  { const _iv = ${readExpr}; const _r = ${this.callFn(prop.schema)}(_iv); if (_r === _ERR) return _prop(${segLit});${needsSubValTracking ? ` ${fVar} = _r; if (_r !== _iv) _ch = true;` : ""}${needsOutputObj ? ` ${jsPropAssign("_o", prop.key, "_r")}` : ""} }`);
+      } else if (optin === "optional" && optout === "optional") {
+        // Absence permitted, nothing supplied in its place
+        lines.push(`  if (${keyLit} in v) {`);
+        if (needsSubValTracking) lines.push(`    ${pVar} = true;`);
+        if (trackOwnCount) lines.push(`    if (Object.hasOwn(v, ${keyLit})) _kn++;`);
+        if (hasProtoKey && protoKey) lines.push(`    if (!Object.hasOwn(v, ${keyLit})) _inh = true;`);
+        lines.push(`    const _iv = ${readExpr};`);
+        lines.push(`    const _r = ${this.callFn(prop.schema)}(_iv);`);
+        lines.push(`    if (_r === _ERR) return _prop(${segLit});`);
+        if (needsSubValTracking) lines.push(`    ${fVar} = _r; if (_r !== _iv) _ch = true;`);
+        if (needsOutputObj) lines.push(`    ${jsPropAssign("_o", prop.key, "_r")}`);
+        lines.push(`  }`);
+      } else if (optin === "defaulted" && optout === "optional") {
+        // Defaulted in, optional out: if absent, swallow error and omit if undefined
+        lines.push(`  if (${keyLit} in v) {`);
+        if (needsSubValTracking) lines.push(`    ${pVar} = true;`);
+        if (trackOwnCount) lines.push(`    if (Object.hasOwn(v, ${keyLit})) _kn++;`);
+        if (hasProtoKey && protoKey) lines.push(`    if (!Object.hasOwn(v, ${keyLit})) _inh = true;`);
+        lines.push(`    const _iv = ${readExpr};`);
+        lines.push(`    const _r = ${this.callFn(prop.schema)}(_iv);`);
+        lines.push(`    if (_r === _ERR) return _prop(${segLit});`);
+        if (needsSubValTracking) lines.push(`    ${fVar} = _r; if (_r !== _iv) _ch = true;`);
+        if (needsOutputObj) lines.push(`    ${jsPropAssign("_o", prop.key, "_r")}`);
+        lines.push(`  } else {`);
+        lines.push(`    const _r = ${this.callFn(prop.schema)}(undefined);`);
+        if (needsSubValTracking) lines.push(`    if (_r !== _ERR && _r !== undefined) { ${fVar} = _r; ${pVar} = true; _ch = true; }`);
+        if (needsOutputObj) lines.push(`    if (_r !== _ERR && _r !== undefined) { ${jsPropAssign("_o", prop.key, "_r")} }`);
+        lines.push(`  }`);
+      } else if (optin === "defaulted") {
+        // Defaulted in, required out: always assign (even if default is undefined)
+        lines.push(`  {`);
+        if (trackOwnCount) lines.push(`    if (Object.hasOwn(v, ${keyLit})) _kn++;`);
+        lines.push(`    const _p = ${keyLit} in v;`);
+        lines.push(`    const _iv = _p ? ${readExpr} : undefined;`);
+        lines.push(`    const _r = ${this.callFn(prop.schema)}(_iv);`);
+        lines.push(`    if (_r === _ERR) return _prop(${segLit});`);
+        if (needsSubValTracking) lines.push(`    ${fVar} = _r; ${pVar} = true; if (!_p || _r !== _iv) _ch = true;`);
+        if (needsOutputObj) lines.push(`    ${jsPropAssign("_o", prop.key, "_r")}`);
+        lines.push(`  }`);
+      } else {
+        // optin === "optional" && optout === undefined (e.g. .catch() or optional().pipe(non-opt))
+        lines.push(`  {`);
+        lines.push(`    const _p = ${keyLit} in v;`);
+        if (trackOwnCount) lines.push(`    if (Object.hasOwn(v, ${keyLit})) _kn++;`);
+        if (hasProtoKey && protoKey) lines.push(`    if (_p && !Object.hasOwn(v, ${keyLit})) _inh = true;`);
+        lines.push(`    const _iv = _p ? ${readExpr} : undefined;`);
+        lines.push(`    const _r = ${this.callFn(prop.schema)}(_iv);`);
+        lines.push(`    if (_r === _ERR) return _prop(${segLit});`);
+        if (needsSubValTracking) lines.push(`    if (_r !== undefined || _p) { ${fVar} = _r; ${pVar} = true; if (!_p || _r !== _iv) _ch = true; }`);
+        if (needsOutputObj) lines.push(`    if (_r !== undefined || _p) { ${jsPropAssign("_o", prop.key, "_r")} }`);
+        lines.push(`  }`);
+      }
+    }
+
+    const ks =
+      effectiveMode.kind !== "strip"
+        ? this.addKeySet(node.properties.map((pr) => pr.key))
+        : null;
+
+    const emitMaterializeProps = (targetVar: string): void => {
+      for (const [idx, { prop, optin, protoKey, acceptsUndef }] of propMeta.entries()) {
+        const fVar = `_f${idx}`;
+        const pVar = `_p${idx}`;
+        const alwaysAssigned = optin === undefined && !protoKey && !acceptsUndef;
+        if (alwaysAssigned) {
+          lines.push(`  ${jsPropAssign(targetVar, prop.key, fVar)}`);
+        } else {
+          lines.push(`  if (${pVar}) ${jsPropAssign(targetVar, prop.key, fVar)}`);
+        }
+      }
+    };
+
+    const zeroCopyGuardParts: string[] = [`(_pr === Object.prototype || _pr === null)`];
+    if (hasProtoKey) zeroCopyGuardParts.push(`!_inh`);
+    if (needsSubValTracking) zeroCopyGuardParts.push(`!_ch`);
+
+    if (effectiveMode.kind === "strict") {
+      if (needsOutputObj) {
+        lines.push(`  for (const _k in v) {`);
+        lines.push(`    if (!${ks}.has(_k)) return _fail("unrecognized keys");`);
+        lines.push(`  }`);
+        lines.push(`  return _o;`);
+      } else {
+        const expectedCount = allRequiredNonProto ? String(activeProps.length) : "_kn";
+        lines.push(`  const _pr = Object.getPrototypeOf(v);`);
+        lines.push(`  if (${zeroCopyGuardParts.join(" && ")}) {`);
+        lines.push(`    if (Object.keys(v).length !== ${expectedCount}) return _fail("unrecognized keys");`);
+        lines.push(`    return v;`);
+        lines.push(`  }`);
+        lines.push(`  for (const _k in v) {`);
+        lines.push(`    if (!${ks}.has(_k)) return _fail("unrecognized keys");`);
+        lines.push(`  }`);
+        lines.push(`  const _m = {};`);
+        emitMaterializeProps("_m");
+        lines.push(`  return _m;`);
+      }
+    } else if (effectiveMode.kind === "loose") {
+      if (needsOutputObj) {
+        lines.push(`  for (const _k in v) {`);
+        lines.push(`    if (!${ks}.has(_k) && _k !== "__proto__") {`);
+        lines.push(`      _o[_k] = v[_k];`);
+        lines.push(`    }`);
+        lines.push(`  }`);
+        lines.push(`  return _o;`);
+      } else {
+        zeroCopyGuardParts.push(`!Object.hasOwn(v, "__proto__")`);
+        lines.push(`  const _pr = Object.getPrototypeOf(v);`);
+        lines.push(`  if (${zeroCopyGuardParts.join(" && ")}) return v;`);
+        lines.push(`  const _m = {};`);
+        emitMaterializeProps("_m");
+        lines.push(`  for (const _k in v) {`);
+        lines.push(`    if (!${ks}.has(_k) && _k !== "__proto__") _m[_k] = v[_k];`);
+        lines.push(`  }`);
+        lines.push(`  return _m;`);
+      }
+    } else if (effectiveMode.kind === "catchall") {
+      if (needsOutputObj) {
+        lines.push(`  for (const _k in v) {`);
+        lines.push(`    if (!${ks}.has(_k) && _k !== "__proto__") {`);
+        lines.push(`      const _cr = ${this.callFn(effectiveMode.schema)}(v[_k]);`);
+        lines.push(`      if (_cr === _ERR) return _prop("." + _k);`);
+        lines.push(`      _o[_k] = _cr;`);
+        lines.push(`    }`);
+        lines.push(`  }`);
+        lines.push(`  return _o;`);
+      } else {
+        lines.push(`  let _cm = null;`);
+        lines.push(`  for (const _k in v) {`);
+        lines.push(`    if (!${ks}.has(_k) && _k !== "__proto__") {`);
+        lines.push(`      const _cv = v[_k];`);
+        lines.push(`      const _cr = ${this.callFn(effectiveMode.schema)}(_cv);`);
+        lines.push(`      if (_cr === _ERR) return _prop("." + _k);`);
+        lines.push(`      if (_cr !== _cv) { if (_cm === null) _cm = new Map(); _cm.set(_k, _cr); }`);
+        lines.push(`    }`);
+        lines.push(`  }`);
+        zeroCopyGuardParts.push(`_cm === null`, `!Object.hasOwn(v, "__proto__")`);
+        lines.push(`  const _pr = Object.getPrototypeOf(v);`);
+        lines.push(`  if (${zeroCopyGuardParts.join(" && ")}) return v;`);
+        lines.push(`  const _m = {};`);
+        emitMaterializeProps("_m");
+        lines.push(`  for (const _k in v) {`);
+        lines.push(`    if (!${ks}.has(_k) && _k !== "__proto__") _m[_k] = _cm !== null && _cm.has(_k) ? _cm.get(_k) : v[_k];`);
+        lines.push(`  }`);
+        lines.push(`  return _m;`);
+      }
+    } else {
+      lines.push(`  return _o;`);
+    }
+
+    return lines;
+  }
+
+  private emitNodeFn(id: NodeId, node: IRNode, nonStrict = false): string {
+    const fnName = nonStrict ? `pn_${id}` : `p_${id}`;
     const mut = this.ir.mutates[id] === true;
-    const lines: string[] = [`function p_${id}(v) {`];
+    const lines: string[] = [`function ${fnName}(v) {`];
 
     switch (node.kind) {
       case "string":
@@ -709,133 +1115,7 @@ class ParseEmitter {
       }
 
       case "object": {
-        lines.push(`  if (typeof v !== "object" || v === null || Array.isArray(v)) return _fail("expected object");`);
-
-        const needsOutputObj = mut;
-        if (needsOutputObj) {
-          lines.push(`  const _o = {};`);
-        }
-
-        const propMeta = node.properties.map((prop) => ({
-          prop,
-          required: !mayAcceptMissing(this.ir.nodes, prop.schema),
-          protoKey: PROTO_KEYS.has(prop.key),
-        }));
-        const allRequired = propMeta.every((m) => m.required);
-
-        if (node.mode.kind === "strict" && !allRequired) {
-          lines.push(`  let _kn = 0;`);
-        }
-
-        if (node.properties.length > 0 || node.mode.kind === "catchall") {
-          this.useProp();
-        }
-
-        for (const [idx, { prop, required, protoKey }] of propMeta.entries()) {
-          const keyLit = jsString(prop.key);
-          const segLit = jsString(`.${prop.key}`);
-          const readExpr = jsPropAccess("v", prop.key);
-          const fVar = `_f${idx}`;
-
-          // Fast path: strictly required non-proto key with pure inlineable leaf!
-          const inlineLines =
-            required && !protoKey
-              ? this.tryEmitInlineLeaf(prop.schema, fVar, "  ", segLit)
-              : null;
-
-          if (inlineLines) {
-            lines.push(`  const ${fVar} = ${readExpr};`);
-            lines.push(...inlineLines);
-            if (node.mode.kind === "strict" && !allRequired) {
-              lines.push(`  _kn++;`);
-            }
-            if (needsOutputObj) {
-              lines.push(`  ${jsPropAssign("_o", prop.key, fVar)}`);
-            }
-            continue;
-          }
-
-          // Fast path: pure optional leaf (`z.string().optional()` etc.)
-          const propNode = this.ir.nodes[prop.schema];
-          const optInlineLines =
-            !protoKey &&
-            propNode?.kind === "optional" &&
-            this.ir.mutates[propNode.inner] !== true
-              ? this.tryEmitInlineLeaf(propNode.inner, fVar, "    ", segLit)
-              : null;
-
-          if (optInlineLines) {
-            lines.push(`  if (Object.hasOwn(v, ${keyLit})) {`);
-            if (node.mode.kind === "strict" && !allRequired) {
-              lines.push(`    _kn++;`);
-            }
-            lines.push(`    const ${fVar} = ${readExpr};`);
-            lines.push(`    if (${fVar} !== undefined) {`);
-            lines.push(...optInlineLines.map((l) => `  ${l}`));
-            lines.push(`    }`);
-            if (needsOutputObj) {
-              lines.push(`    ${jsPropAssign("_o", prop.key, fVar)}`);
-            }
-            lines.push(`  }`);
-            continue;
-          }
-
-          // Fast path: strictly required non-proto key calling a sub-parser (no `else` branch!)
-          if (required && !protoKey) {
-            lines.push(`  const ${fVar} = ${this.callFn(prop.schema)}(${readExpr});`);
-            lines.push(`  if (${fVar} === _ERR) return _prop(${segLit});`);
-            if (node.mode.kind === "strict" && !allRequired) {
-              lines.push(`  _kn++;`);
-            }
-            if (needsOutputObj) {
-              lines.push(`  ${jsPropAssign("_o", prop.key, fVar)}`);
-            }
-            continue;
-          }
-
-          // General path (optional / default / proto key)
-          lines.push(`  if (Object.hasOwn(v, ${keyLit})) {`);
-          if (node.mode.kind === "strict" && !allRequired) {
-            lines.push(`    _kn++;`);
-          }
-          lines.push(`    const _r = ${this.callFn(prop.schema)}(${readExpr});`);
-          lines.push(`    if (_r === _ERR) return _prop(${segLit});`);
-          if (needsOutputObj) {
-            lines.push(`    ${jsPropAssign("_o", prop.key, "_r")}`);
-          }
-          lines.push(`  } else {`);
-          lines.push(`    const _r = ${this.callFn(prop.schema)}(undefined);`);
-          lines.push(`    if (_r === _ERR) return _prop(${segLit});`);
-          if (needsOutputObj) {
-            lines.push(`    if (_r !== undefined) { ${jsPropAssign("_o", prop.key, "_r")} }`);
-          }
-          lines.push(`  }`);
-        }
-
-        if (node.mode.kind === "strict") {
-          const expectedCount = allRequired ? String(node.properties.length) : "_kn";
-          lines.push(`  if (Object.keys(v).length !== ${expectedCount}) return _fail("unrecognized keys");`);
-        } else if (node.mode.kind === "loose" && needsOutputObj) {
-          const ks = this.addKeySet(node.properties.map((pr) => pr.key));
-          lines.push(`  for (const _k in v) {`);
-          lines.push(`    if (Object.hasOwn(v, _k) && !${ks}.has(_k)) {`);
-          lines.push(`      ${jsDynamicPropAssign("_o", "_k", "v[_k]")}`);
-          lines.push(`    }`);
-          lines.push(`  }`);
-        } else if (node.mode.kind === "catchall") {
-          const ks = this.addKeySet(node.properties.map((pr) => pr.key));
-          lines.push(`  for (const _k in v) {`);
-          lines.push(`    if (Object.hasOwn(v, _k) && !${ks}.has(_k)) {`);
-          lines.push(`      const _cr = ${this.callFn(node.mode.schema)}(v[_k]);`);
-          lines.push(`      if (_cr === _ERR) return _prop("." + _k);`);
-          if (needsOutputObj) {
-            lines.push(`      ${jsDynamicPropAssign("_o", "_k", "_cr")}`);
-          }
-          lines.push(`    }`);
-          lines.push(`  }`);
-        }
-
-        lines.push(needsOutputObj ? `  return _o;` : `  return v;`);
+        lines.push(...this.emitObjectBody(node, mut, nonStrict));
         break;
       }
 
@@ -853,16 +1133,34 @@ class ParseEmitter {
           lines.push(`  }`);
           lines.push(`  return _out;`);
         } else {
+          const checkHoles = mayAcceptUndefined(this.ir.nodes, node.element);
           const inlineEl = this.tryEmitInlineLeaf(node.element, "_el", "    ", '"[" + _i + "]"');
-          lines.push(`  for (let _i = 0, _len = v.length; _i < _len; _i++) {`);
           if (inlineEl) {
+            if (checkHoles) lines.push(`  let _hole = false;`);
+            lines.push(`  for (let _i = 0, _len = v.length; _i < _len; _i++) {`);
+            if (checkHoles) lines.push(`    if (!Object.hasOwn(v, _i)) _hole = true;`);
             lines.push(`    const _el = v[_i];`);
             lines.push(...inlineEl);
+            lines.push(`  }`);
+            if (checkHoles) {
+              lines.push(`  if (_hole) { const _d = new Array(v.length); for (let _i = 0; _i < v.length; _i++) _d[_i] = v[_i]; return _d; }`);
+            }
+            lines.push(`  return v;`);
           } else {
-            lines.push(`    if (${this.callFn(node.element)}(v[_i]) === _ERR) return _prop("[" + _i + "]");`);
+            lines.push(`  let _out = null;`);
+            lines.push(`  for (let _i = 0, _len = v.length; _i < _len; _i++) {`);
+            lines.push(`    const _el = v[_i];`);
+            lines.push(`    const _r = ${this.callFn(node.element)}(_el);`);
+            lines.push(`    if (_r === _ERR) return _prop("[" + _i + "]");`);
+            const cowCond = checkHoles ? `_r !== _el || !Object.hasOwn(v, _i)` : `_r !== _el`;
+            lines.push(`    if (_out !== null) { _out[_i] = _r; } else if (${cowCond}) {`);
+            lines.push(`      _out = new Array(_len);`);
+            lines.push(`      for (let _j = 0; _j < _i; _j++) _out[_j] = v[_j];`);
+            lines.push(`      _out[_i] = _r;`);
+            lines.push(`    }`);
+            lines.push(`  }`);
+            lines.push(`  return _out ?? v;`);
           }
-          lines.push(`  }`);
-          lines.push(`  return v;`);
         }
         break;
       }
@@ -870,12 +1168,79 @@ class ParseEmitter {
       case "tuple": {
         if (node.items.length > 0 || node.rest !== null) this.useProp();
         lines.push(`  if (!Array.isArray(v)) return _fail("expected tuple");`);
-        if (node.rest === null) {
-          lines.push(`  if (v.length !== ${node.items.length}) return _fail("expected tuple of length ${node.items.length}");`);
-        } else {
-          lines.push(`  if (v.length < ${node.items.length}) return _fail("expected tuple of length >= ${node.items.length}");`);
+
+        let optinStart = node.items.length;
+        for (let i = node.items.length - 1; i >= 0; i--) {
+          const itemId = node.items[i];
+          if (itemId !== undefined && this.ir.optin[itemId] !== undefined) {
+            optinStart = i;
+          } else {
+            break;
+          }
         }
-        if (mut) {
+        let optoutStart = node.items.length;
+        for (let i = node.items.length - 1; i >= 0; i--) {
+          const itemId = node.items[i];
+          if (itemId !== undefined && this.ir.optout[itemId] === "optional") {
+            optoutStart = i;
+          } else {
+            break;
+          }
+        }
+
+        const restCanShorten =
+          node.rest !== null &&
+          node.items.some((itemId) => mayAcceptUndefined(this.ir.nodes, itemId));
+
+        if (node.rest === null) {
+          if (optinStart === node.items.length) {
+            lines.push(`  if (v.length !== ${node.items.length}) return _fail("expected tuple of length ${node.items.length}");`);
+          } else {
+            lines.push(`  if (v.length < ${optinStart} || v.length > ${node.items.length}) return _fail("invalid tuple length");`);
+          }
+        } else if (!restCanShorten && optinStart > 0) {
+          lines.push(`  if (v.length < ${optinStart}) return _fail("expected tuple of length >= ${optinStart}");`);
+        }
+
+        if (optinStart < node.items.length || restCanShorten) {
+          // Exact Zod v4 handleTupleResults semantics (trailing optional/defaulted items, or rest tuple with undefined-accepting prefix items)
+          lines.push(`  const _out = [];`);
+          lines.push(`  let _trunc = false;`);
+          for (let i = 0; i < node.items.length; i++) {
+            const itemId = node.items[i];
+            if (itemId === undefined) continue;
+            const itemOptIn = this.ir.optin[itemId];
+            lines.push(`  if (!_trunc) {`);
+            lines.push(`    const _pres = ${i} < v.length;`);
+            if (i >= optoutStart && itemOptIn === "optional") {
+              lines.push(`    if (!_pres) { _trunc = true; } else {`);
+              lines.push(`      const _r = ${this.callFn(itemId)}(v[${i}]);`);
+              lines.push(`      if (_r === _ERR) return _prop("[${i}]");`);
+              lines.push(`      _out[${i}] = _r;`);
+              lines.push(`    }`);
+            } else if (i >= optoutStart) {
+              lines.push(`    const _r = ${this.callFn(itemId)}(_pres ? v[${i}] : undefined);`);
+              lines.push(`    if (_r === _ERR) { if (!_pres) { _trunc = true; } else return _prop("[${i}]"); }`);
+              lines.push(`    else { _out[${i}] = _r; }`);
+            } else {
+              lines.push(`    const _r = ${this.callFn(itemId)}(_pres ? v[${i}] : undefined);`);
+              lines.push(`    if (_r === _ERR) return _prop("[${i}]");`);
+              lines.push(`    _out[${i}] = _r;`);
+            }
+            lines.push(`  }`);
+          }
+          if (node.rest !== null) {
+            lines.push(`  for (let _i = ${node.items.length}; _i < v.length; _i++) {`);
+            lines.push(`    const _r = ${this.callFn(node.rest)}(v[_i]);`);
+            lines.push(`    if (_r === _ERR) return _prop("[" + _i + "]");`);
+            lines.push(`    _out[_i] = _r;`);
+            lines.push(`  }`);
+          }
+          for (let i = node.items.length - 1; i >= optoutStart; i--) {
+            lines.push(`  if (_out.length === ${i + 1} && ${i} >= v.length && _out[${i}] === undefined) _out.length = ${i};`);
+          }
+          lines.push(`  return _out;`);
+        } else if (mut) {
           lines.push(`  const _out = new Array(v.length);`);
           for (let i = 0; i < node.items.length; i++) {
             const itemId = node.items[i];
@@ -891,6 +1256,10 @@ class ParseEmitter {
           }
           lines.push(`  return _out;`);
         } else {
+          const checkHoles =
+            node.items.some((itemId) => mayAcceptUndefined(this.ir.nodes, itemId)) ||
+            (node.rest !== null && mayAcceptUndefined(this.ir.nodes, node.rest));
+          lines.push(`  let _out = null;`);
           for (let i = 0; i < node.items.length; i++) {
             const itemId = node.items[i];
             if (itemId === undefined) continue;
@@ -899,49 +1268,134 @@ class ParseEmitter {
             if (inlineItem) {
               lines.push(`  const ${tVar} = v[${i}];`);
               lines.push(...inlineItem);
+              if (checkHoles) {
+                lines.push(`  if (_out !== null) _out[${i}] = ${tVar}; else if (!Object.hasOwn(v, ${i})) { _out = new Array(v.length); for (let _j = 0; _j < ${i}; _j++) _out[_j] = v[_j]; _out[${i}] = ${tVar}; }`);
+              } else {
+                lines.push(`  if (_out !== null) _out[${i}] = ${tVar};`);
+              }
             } else {
-              lines.push(`  if (${this.callFn(itemId)}(v[${i}]) === _ERR) return _prop("[${i}]");`);
+              lines.push(`  { const _el = v[${i}]; const _r = ${this.callFn(itemId)}(_el); if (_r === _ERR) return _prop("[${i}]");`);
+              const cowCond = checkHoles ? `_r !== _el || !Object.hasOwn(v, ${i})` : `_r !== _el`;
+              lines.push(`    if (_out !== null) { _out[${i}] = _r; } else if (${cowCond}) { _out = new Array(v.length); for (let _j = 0; _j < ${i}; _j++) _out[_j] = v[_j]; _out[${i}] = _r; } }`);
             }
           }
           if (node.rest !== null) {
             lines.push(`  for (let _i = ${node.items.length}; _i < v.length; _i++) {`);
-            lines.push(`    if (${this.callFn(node.rest)}(v[_i]) === _ERR) return _prop("[" + _i + "]");`);
+            lines.push(`    const _el = v[_i];`);
+            lines.push(`    const _r = ${this.callFn(node.rest)}(_el);`);
+            lines.push(`    if (_r === _ERR) return _prop("[" + _i + "]");`);
+            const cowCond = checkHoles ? `_r !== _el || !Object.hasOwn(v, _i)` : `_r !== _el`;
+            lines.push(`    if (_out !== null) { _out[_i] = _r; } else if (${cowCond}) { _out = new Array(v.length); for (let _j = 0; _j < _i; _j++) _out[_j] = v[_j]; _out[_i] = _r; }`);
             lines.push(`  }`);
           }
-          lines.push(`  return v;`);
+          lines.push(`  return _out ?? v;`);
         }
         break;
       }
 
       case "record": {
         this.useProp();
-        lines.push(`  if (typeof v !== "object" || v === null) return _fail("expected record object");`);
-        lines.push(`  { const _pr = Object.getPrototypeOf(v); if (_pr !== Object.prototype && _pr !== null) return _fail("expected plain record object"); }`);
-        if (node.requiredKeys !== null && node.requiredKeys.length > 0) {
-          for (const reqKey of node.requiredKeys) {
-            lines.push(
-              `  if (!Object.hasOwn(v, ${jsString(reqKey)})) { _fail("missing required record key"); return _prop(${jsString(`.${reqKey}`)}); }`,
-            );
+        this.runtimeImports.add("_isPlainObject");
+        lines.push(`  if (!_isPlainObject(v)) return _fail("expected plain record object");`);
+
+        if (node.requiredKeys !== null && !node.partial) {
+          const strKeys = node.requiredKeys.map((k) => String(k));
+          const ks = this.addKeySet(strKeys);
+          const activeKeys = node.requiredKeys.filter((k) => String(k) !== "__proto__");
+          const hasProtoKey = activeKeys.length !== node.requiredKeys.length;
+
+          if (!mut && !nonStrict && !hasProtoKey) {
+            lines.push(`  const _pr = Object.getPrototypeOf(v);`);
+            lines.push(`  if ((_pr === Object.prototype || _pr === null) && !Object.hasOwn(v, "__proto__") && Object.keys(v).length === ${activeKeys.length}) {`);
+            lines.push(`    let _allOwn = true;`);
+            for (const rk of activeKeys) {
+              const sk = String(rk);
+              lines.push(`    if (!Object.hasOwn(v, ${jsString(sk)})) _allOwn = false;`);
+            }
+            lines.push(`    if (_allOwn) {`);
+            lines.push(`      let _o = null;`);
+            for (let ki = 0; ki < activeKeys.length; ki++) {
+              const rk = activeKeys[ki];
+              if (rk === undefined) continue;
+              const sk = String(rk);
+              lines.push(`      if (${this.callFn(node.key)}(${jsPrimitive(rk)}) === _ERR) return _prop(${jsString(`.${sk}`)});`);
+              lines.push(`      { const _iv = ${jsPropAccess("v", sk)}; const _vr = ${this.callFn(node.value)}(_iv); if (_vr === _ERR) return _prop(${jsString(`.${sk}`)});`);
+              lines.push(`        if (_o !== null) { ${jsPropAssign("_o", sk, "_vr")} } else if (_vr !== _iv) { _o = {};`);
+              for (let prev = 0; prev < ki; prev++) {
+                const prk = activeKeys[prev];
+                if (prk === undefined) continue;
+                const psk = String(prk);
+                lines.push(`          ${jsPropAssign("_o", psk, jsPropAccess("v", psk))}`);
+              }
+              lines.push(`          ${jsPropAssign("_o", sk, "_vr")} } }`);
+            }
+            lines.push(`      return _o ?? v;`);
+            lines.push(`    }`);
+            lines.push(`  }`);
           }
-        }
-        if (mut) {
+
           lines.push(`  const _o = {};`);
-          lines.push(`  for (const _k in v) {`);
-          lines.push(`    if (!Object.hasOwn(v, _k)) continue;`);
-          lines.push(`    const _kr = ${this.callFn(node.key)}(_k);`);
-          lines.push(`    if (_kr === _ERR) return _prop("." + _k);`);
-          lines.push(`    const _vr = ${this.callFn(node.value)}(v[_k]);`);
-          lines.push(`    if (_vr === _ERR) return _prop("." + _k);`);
-          lines.push(`    ${jsDynamicPropAssign("_o", "String(_kr)", "_vr")}`);
-          lines.push(`  }`);
+          for (const rk of activeKeys) {
+            const sk = String(rk);
+            lines.push(`  {`);
+            lines.push(`    const _kr = ${this.callFn(node.key)}(${jsPrimitive(rk)});`);
+            lines.push(`    if (_kr === _ERR) return _prop(${jsString(`.${sk}`)});`);
+            lines.push(`    const _ok = String(_kr);`);
+            lines.push(`    if (_ok !== "__proto__") {`);
+            lines.push(`      const _vr = ${this.callFn(node.value)}(${jsPropAccess("v", sk)});`);
+            lines.push(`      if (_vr === _ERR) return _prop(${jsString(`.${sk}`)});`);
+            lines.push(`      _o[_ok] = _vr;`);
+            lines.push(`    }`);
+            lines.push(`  }`);
+          }
+          if (!nonStrict) {
+            lines.push(`  for (const _k in v) {`);
+            lines.push(`    if (!${ks}.has(_k)) return _fail("unrecognized record key");`);
+            lines.push(`  }`);
+          }
           lines.push(`  return _o;`);
         } else {
-          lines.push(`  for (const _k in v) {`);
-          lines.push(`    if (!Object.hasOwn(v, _k)) continue;`);
-          lines.push(`    if (${this.callFn(node.key)}(_k) === _ERR) return _prop("." + _k);`);
-          lines.push(`    if (${this.callFn(node.value)}(v[_k]) === _ERR) return _prop("." + _k);`);
-          lines.push(`  }`);
-          lines.push(`  return v;`);
+          this.usesNumKeyRegex = true;
+          if (mut || nonStrict) {
+            lines.push(`  const _o = {};`);
+            lines.push(`  for (const _k of Object.keys(v)) {`);
+            lines.push(`    if (_k === "__proto__") continue;`);
+            lines.push(`    let _kr = ${this.callFn(node.key)}(_k);`);
+            lines.push(`    if (_kr === _ERR && _NUM_KEY_RE.test(_k)) _kr = ${this.callFn(node.key)}(Number(_k));`);
+            lines.push(
+              nonStrict
+                ? `    if (_kr === _ERR) continue;`
+                : `    if (_kr === _ERR) return _prop("." + _k);`,
+            );
+            lines.push(`    const _ok = String(_kr);`);
+            lines.push(`    if (_ok === "__proto__") continue;`);
+            lines.push(`    const _vr = ${this.callFn(node.value)}(v[_k]);`);
+            lines.push(`    if (_vr === _ERR) return _prop("." + _k);`);
+            lines.push(`    ${jsDynamicPropAssign("_o", "_ok", "_vr")}`);
+            lines.push(`  }`);
+            lines.push(`  return _o;`);
+          } else {
+            lines.push(`  let _skip = false;`);
+            lines.push(`  let _cm = null;`);
+            lines.push(`  for (const _k of Object.keys(v)) {`);
+            lines.push(`    if (_k === "__proto__") { _skip = true; continue; }`);
+            lines.push(`    let _kr = ${this.callFn(node.key)}(_k);`);
+            lines.push(`    if (_kr === _ERR && _NUM_KEY_RE.test(_k)) _kr = ${this.callFn(node.key)}(Number(_k));`);
+            lines.push(`    if (_kr === _ERR) return _prop("." + _k);`);
+            lines.push(`    if (String(_kr) === "__proto__") { _skip = true; continue; }`);
+            lines.push(`    const _iv = v[_k];`);
+            lines.push(`    const _vr = ${this.callFn(node.value)}(_iv);`);
+            lines.push(`    if (_vr === _ERR) return _prop("." + _k);`);
+            lines.push(`    if (_vr !== _iv) { if (_cm === null) _cm = new Map(); _cm.set(_k, _vr); }`);
+            lines.push(`  }`);
+            lines.push(`  const _pr = Object.getPrototypeOf(v);`);
+            lines.push(`  if (!_skip && _cm === null && (_pr === Object.prototype || _pr === null)) return v;`);
+            lines.push(`  const _o = {};`);
+            lines.push(`  for (const _k of Object.keys(v)) {`);
+            lines.push(`    if (_k !== "__proto__") _o[_k] = _cm !== null && _cm.has(_k) ? _cm.get(_k) : v[_k];`);
+            lines.push(`  }`);
+            lines.push(`  return _o;`);
+          }
         }
         break;
       }
@@ -949,8 +1403,16 @@ class ParseEmitter {
       case "set": {
         this.useProp();
         lines.push(`  if (!(v instanceof Set)) return _fail("expected Set");`);
-        lines.push(...this.emitSizeChecks(node.checks, "set"));
         if (mut) {
+          // Match Zod v4 capSize: enforce leading upper-bound size caps on input before mapping,
+          // then enforce all size checks on the deduplicated output Set.
+          lines.push(
+            ...this.emitSizeChecks(
+              node.checks.filter((c) => c.kind === "max_size" || c.kind === "size_equals"),
+              "set",
+              "v",
+            ),
+          );
           lines.push(`  const _out = new Set();`);
           lines.push(`  let _i = 0;`);
           lines.push(`  for (const _item of v) {`);
@@ -959,14 +1421,23 @@ class ParseEmitter {
           lines.push(`    _out.add(_r);`);
           lines.push(`    _i++;`);
           lines.push(`  }`);
+          lines.push(...this.emitSizeChecks(node.checks, "set", "_out"));
           lines.push(`  return _out;`);
         } else {
+          lines.push(...this.emitSizeChecks(node.checks, "set", "v"));
+          lines.push(`  let _out = null;`);
           lines.push(`  let _i = 0;`);
           lines.push(`  for (const _item of v) {`);
-          lines.push(`    if (${this.callFn(node.value)}(_item) === _ERR) return _prop("[" + _i + "]");`);
+          lines.push(`    const _r = ${this.callFn(node.value)}(_item);`);
+          lines.push(`    if (_r === _ERR) return _prop("[" + _i + "]");`);
+          lines.push(`    if (_out !== null) { _out.add(_r); } else if (_r !== _item) {`);
+          lines.push(`      _out = new Set(); let _j = 0;`);
+          lines.push(`      for (const _prev of v) { if (_j++ >= _i) break; _out.add(_prev); }`);
+          lines.push(`      _out.add(_r);`);
+          lines.push(`    }`);
           lines.push(`    _i++;`);
           lines.push(`  }`);
-          lines.push(`  return v;`);
+          lines.push(`  return _out ?? v;`);
         }
         break;
       }
@@ -974,8 +1445,14 @@ class ParseEmitter {
       case "map": {
         this.useProp();
         lines.push(`  if (!(v instanceof Map)) return _fail("expected Map");`);
-        lines.push(...this.emitSizeChecks(node.checks, "map"));
         if (mut) {
+          lines.push(
+            ...this.emitSizeChecks(
+              node.checks.filter((c) => c.kind === "max_size" || c.kind === "size_equals"),
+              "map",
+              "v",
+            ),
+          );
           lines.push(`  const _out = new Map();`);
           lines.push(`  for (const [_mk, _mv] of v) {`);
           lines.push(`    const _kr = ${this.callFn(node.key)}(_mk);`);
@@ -984,19 +1461,35 @@ class ParseEmitter {
           lines.push(`    if (_vr === _ERR) return _prop("[" + String(_mk) + "]");`);
           lines.push(`    _out.set(_kr, _vr);`);
           lines.push(`  }`);
+          lines.push(...this.emitSizeChecks(node.checks, "map", "_out"));
           lines.push(`  return _out;`);
         } else {
+          lines.push(...this.emitSizeChecks(node.checks, "map", "v"));
+          lines.push(`  let _out = null;`);
+          lines.push(`  let _i = 0;`);
           lines.push(`  for (const [_mk, _mv] of v) {`);
-          lines.push(`    if (${this.callFn(node.key)}(_mk) === _ERR) return _prop(".<key>");`);
-          lines.push(`    if (${this.callFn(node.value)}(_mv) === _ERR) return _prop("[" + String(_mk) + "]");`);
+          lines.push(`    const _kr = ${this.callFn(node.key)}(_mk);`);
+          lines.push(`    if (_kr === _ERR) return _prop(".<key>");`);
+          lines.push(`    const _vr = ${this.callFn(node.value)}(_mv);`);
+          lines.push(`    if (_vr === _ERR) return _prop("[" + String(_mk) + "]");`);
+          lines.push(`    if (_out !== null) { _out.set(_kr, _vr); } else if (_kr !== _mk || _vr !== _mv) {`);
+          lines.push(`      _out = new Map(); let _j = 0;`);
+          lines.push(`      for (const [_pk, _pv] of v) { if (_j++ >= _i) break; _out.set(_pk, _pv); }`);
+          lines.push(`      _out.set(_kr, _vr);`);
+          lines.push(`    }`);
+          lines.push(`    _i++;`);
           lines.push(`  }`);
-          lines.push(`  return v;`);
+          lines.push(`  return _out ?? v;`);
         }
         break;
       }
 
       case "optional":
-        lines.push(`  if (v === undefined) return undefined;`);
+        if (this.ir.optin[node.inner] === "defaulted") {
+          lines.push(`  if (v === undefined) { const _r = ${this.callFn(node.inner)}(undefined); return _r === _ERR ? undefined : _r; }`);
+        } else {
+          lines.push(`  if (v === undefined) return undefined;`);
+        }
         lines.push(`  return ${this.callFn(node.inner)}(v);`);
         break;
 
@@ -1006,19 +1499,24 @@ class ParseEmitter {
         break;
 
       case "nonoptional":
-        lines.push(`  if (v === undefined) return _fail("expected non-undefined");`);
-        lines.push(`  return ${this.callFn(node.inner)}(v);`);
+        lines.push(`  const _r = ${this.callFn(node.inner)}(v);`);
+        lines.push(`  if (_r === _ERR) return _ERR;`);
+        lines.push(`  if (_r === undefined) return _fail("expected non-undefined");`);
+        lines.push(`  return _r;`);
         break;
 
       case "readonly":
-        lines.push(`  const _r = ${this.callFn(node.inner)}(v);`);
+        this.runtimeImports.add("_freeze");
+        lines.push(`  const _r = ${nonStrict ? this.callNonStrictFn(node.inner) : this.callFn(node.inner)}(v);`);
         lines.push(`  if (_r === _ERR) return _ERR;`);
-        lines.push(`  return typeof _r === "object" && _r !== null ? Object.freeze(_r) : _r;`);
+        lines.push(`  return _freeze(v, _r);`);
         break;
 
       case "default":
         lines.push(`  if (v === undefined) return ${jsConstExpr(node.value)};`);
-        lines.push(`  return ${this.callFn(node.inner)}(v);`);
+        lines.push(`  const _r = ${this.callFn(node.inner)}(v);`);
+        lines.push(`  if (_r === _ERR) return _ERR;`);
+        lines.push(`  return _r === undefined ? ${jsConstExpr(node.value)} : _r;`);
         break;
 
       case "prefault":
@@ -1037,7 +1535,7 @@ class ParseEmitter {
           const disc = node.discriminator;
           const segLit = jsString(`.${disc.key}`);
           lines.push(`  if (typeof v !== "object" || v === null || Array.isArray(v)) return _fail("expected object");`);
-          lines.push(`  if (!Object.hasOwn(v, ${jsString(disc.key)})) { _fail("missing discriminator"); return _prop(${segLit}); }`);
+          lines.push(`  if (!(${jsString(disc.key)} in v)) { _fail("missing discriminator"); return _prop(${segLit}); }`);
           lines.push(`  switch (${jsPropAccess("v", disc.key)}) {`);
           for (const c of disc.cases) {
             lines.push(`    case ${jsPrimitive(c.value)}: return ${this.callFn(c.target)}(v);`);
@@ -1053,16 +1551,28 @@ class ParseEmitter {
         break;
       }
 
-      case "intersection":
+      case "intersection": {
         this.runtimeImports.add("_mergeValues");
-        lines.push(`  const _l = ${this.callFn(node.left)}(v);`);
+        const leftRejects = canRejectKeys(this.ir.nodes, node.left);
+        const rightRejects = canRejectKeys(this.ir.nodes, node.right);
+        const leftCall = leftRejects ? this.callNonStrictFn(node.left) : this.callFn(node.left);
+        const rightCall = rightRejects ? this.callNonStrictFn(node.right) : this.callFn(node.right);
+        lines.push(`  const _l = ${leftCall}(v);`);
         lines.push(`  if (_l === _ERR) return _ERR;`);
-        lines.push(`  const _r = ${this.callFn(node.right)}(v);`);
+        lines.push(`  const _r = ${rightCall}(v);`);
         lines.push(`  if (_r === _ERR) return _ERR;`);
+        if (!nonStrict && leftRejects && rightRejects) {
+          const rejL = this.emitRejectsKeyExpr(node.left, "_k");
+          const rejR = this.emitRejectsKeyExpr(node.right, "_k");
+          lines.push(`  if (typeof v === "object" && v !== null) {`);
+          lines.push(`    for (const _k in v) { if (${rejL} && ${rejR}) return _fail("unrecognized keys"); }`);
+          lines.push(`  }`);
+        }
         lines.push(`  const _m = _mergeValues(_l, _r);`);
         lines.push(`  if (_m === _ERR) return _fail("intersection values could not be merged");`);
         lines.push(`  return _m;`);
         break;
+      }
 
       case "pipe":
         lines.push(`  const _a = ${this.callFn(node.in)}(v);`);
@@ -1081,18 +1591,28 @@ class ParseEmitter {
 
     // Demand-driven emission from rootId: inlined leaf nodes with zero callers are never emitted!
     this.calledFns.add(this.ir.rootId);
-    const worklist: NodeId[] = [this.ir.rootId];
+    const worklist: Array<{ id: NodeId; nonStrict: boolean }> = [
+      { id: this.ir.rootId, nonStrict: false },
+    ];
     while (worklist.length > 0) {
-      const id = worklist.pop();
-      if (id === undefined || this.emittedFns.has(id)) continue;
-      const node = this.ir.nodes[id];
+      const item = worklist.pop();
+      if (!item) continue;
+      const targetMap = item.nonStrict ? this.emittedNonStrictFns : this.emittedFns;
+      if (targetMap.has(item.id)) continue;
+      const node = this.ir.nodes[item.id];
       if (!node) continue;
-      const before = this.calledFns.size;
-      const body = this.emitNodeFn(id, node);
-      this.emittedFns.set(id, body);
-      if (this.calledFns.size > before) {
+      const beforeNormal = this.calledFns.size;
+      const beforeNonStrict = this.calledNonStrictFns.size;
+      const body = this.emitNodeFn(item.id, node, item.nonStrict);
+      targetMap.set(item.id, body);
+      if (this.calledFns.size > beforeNormal) {
         for (const nextId of this.calledFns) {
-          if (!this.emittedFns.has(nextId)) worklist.push(nextId);
+          if (!this.emittedFns.has(nextId)) worklist.push({ id: nextId, nonStrict: false });
+        }
+      }
+      if (this.calledNonStrictFns.size > beforeNonStrict) {
+        for (const nextId of this.calledNonStrictFns) {
+          if (!this.emittedNonStrictFns.has(nextId)) worklist.push({ id: nextId, nonStrict: true });
         }
       }
     }
@@ -1101,12 +1621,17 @@ class ParseEmitter {
     for (let id = 0; id < this.ir.nodes.length; id++) {
       const body = this.emittedFns.get(id);
       if (body !== undefined) fnBodies.push(body);
+      const nsBody = this.emittedNonStrictFns.get(id);
+      if (nsBody !== undefined) fnBodies.push(nsBody);
     }
 
     const header: string[] = [
       `import { ${Array.from(this.runtimeImports).sort((a, b) => a.localeCompare(b)).join(", ")} } from ${jsString(runtimeSpecifier)};`,
     ];
 
+    if (this.usesNumKeyRegex) {
+      header.push(`const _NUM_KEY_RE = /^-?\\d+(?:\\.\\d+)?$/;`);
+    }
     for (const [literal, name] of this.regexes) {
       header.push(`const ${name} = ${literal};`);
     }

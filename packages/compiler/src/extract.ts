@@ -23,6 +23,8 @@ import {
   type NumberFormatIR,
   type ObjectModeIR,
   type ObjectPropertyIR,
+  type OptInKind,
+  type OptOutKind,
   type PrimitiveLiteral,
   type RegexSpec,
   type SizeCheckIR,
@@ -335,6 +337,12 @@ function extractStringFormatCheck(raw: RawCheckDef, path: string): StringCheckIR
   if (fmt === "jwt") {
     return { kind: "jwt", alg: raw.alg };
   }
+  if (fmt === "ipv6") return { kind: "ipv6" };
+  if (fmt === "cidrv6") return { kind: "cidrv6" };
+  if (fmt === "base64") return { kind: "base64" };
+  if (fmt === "base64url") return { kind: "base64url" };
+  if (fmt === "credit_card") return { kind: "credit_card" };
+  if (fmt === "iban") return { kind: "iban" };
   if (raw.pattern instanceof RegExp) {
     try {
       return { kind: "regex", pattern: toRegexSpec(raw.pattern), format: fmt };
@@ -608,7 +616,12 @@ function extractDiscriminatorValues(
   if (node.kind === "literal") {
     const vals: Array<string | number | boolean | null> = [];
     for (const v of node.values) {
-      if (typeof v === "string" || typeof v === "number" || typeof v === "boolean" || v === null) {
+      if (
+        typeof v === "string" ||
+        (typeof v === "number" && !Number.isNaN(v)) ||
+        typeof v === "boolean" ||
+        v === null
+      ) {
         vals.push(v);
       } else {
         return null;
@@ -649,6 +662,7 @@ function tryBuildDiscriminator(
     : firstObj.obj.properties.map((p) => p.key);
 
   for (const key of candidateKeys) {
+    if (key === "__proto__") continue;
     const seen = new Set<string | number | boolean | null>();
     const cases: DiscriminatorCaseIR[] = [];
     let valid = true;
@@ -682,28 +696,95 @@ function tryBuildDiscriminator(
   return null;
 }
 
-function getFiniteStringKeys(
+function getFiniteRecordKeys(
   nodes: ReadonlyArray<IRNode | undefined>,
   keyNodeId: NodeId,
-): string[] | null {
+): Array<string | number> | null {
   const node = nodes[keyNodeId];
   if (!node) return null;
   if (node.kind === "enum") {
-    if (node.values.every((v): v is string => typeof v === "string")) {
-      return [...node.values];
-    }
-    return null;
+    return [...node.values];
   }
   if (node.kind === "literal") {
-    if (node.values.every((v): v is string => typeof v === "string")) {
-      return [...node.values];
+    const keys: Array<string | number> = [];
+    for (const v of node.values) {
+      if (typeof v === "string" || typeof v === "number") {
+        keys.push(v);
+      }
     }
-    return null;
+    return keys.length === node.values.length ? keys : null;
   }
   return null;
 }
 
-function computeMutates(nodes: ReadonlyArray<IRNode>): boolean[] {
+function computeOptionality(nodes: ReadonlyArray<IRNode>): {
+  optin: OptInKind[];
+  optout: OptOutKind[];
+} {
+  const optin = new Array<OptInKind>(nodes.length).fill(undefined);
+  const optout = new Array<OptOutKind>(nodes.length).fill(undefined);
+
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const [i, n] of nodes.entries()) {
+      let nextIn: OptInKind = optin[i];
+      let nextOut: OptOutKind = optout[i];
+
+      switch (n.kind) {
+        case "optional":
+          nextIn = optin[n.inner] === "defaulted" ? "defaulted" : "optional";
+          nextOut = "optional";
+          break;
+        case "default":
+        case "prefault":
+          nextIn = "defaulted";
+          nextOut = undefined;
+          break;
+        case "catch":
+          nextIn = optin[n.inner] === "defaulted" ? "defaulted" : "optional";
+          nextOut = optout[n.inner];
+          break;
+        case "nullable":
+        case "readonly":
+          nextIn = optin[n.inner];
+          nextOut = optout[n.inner];
+          break;
+        case "pipe":
+          nextIn = optin[n.in];
+          nextOut = optout[n.out];
+          break;
+        case "union": {
+          let uIn: OptInKind = undefined;
+          let uOut: OptOutKind = undefined;
+          for (const opt of n.options) {
+            const oi = optin[opt];
+            if (oi === "defaulted") uIn = "defaulted";
+            else if (oi === "optional" && uIn === undefined) uIn = "optional";
+            if (optout[opt] === "optional") uOut = "optional";
+          }
+          nextIn = uIn;
+          nextOut = uOut;
+          break;
+        }
+        default:
+          nextIn = undefined;
+          nextOut = undefined;
+          break;
+      }
+
+      if (nextIn !== optin[i] || nextOut !== optout[i]) {
+        optin[i] = nextIn;
+        optout[i] = nextOut;
+        changed = true;
+      }
+    }
+  }
+
+  return { optin, optout };
+}
+
+function computeMutates(nodes: ReadonlyArray<IRNode>, optin: ReadonlyArray<OptInKind>): boolean[] {
   const mutates = new Array<boolean>(nodes.length).fill(false);
 
   for (const [i, n] of nodes.entries()) {
@@ -720,8 +801,17 @@ function computeMutates(nodes: ReadonlyArray<IRNode>): boolean[] {
         if (n.coerce) mutates[i] = true;
         break;
       case "object":
-        if (n.mode.kind === "strip") mutates[i] = true;
+        if (n.mode.kind === "strip" || n.properties.some((p) => p.key === "__proto__")) {
+          mutates[i] = true;
+        }
         break;
+      case "tuple": {
+        const lastItem = n.items[n.items.length - 1];
+        if (lastItem !== undefined && optin[lastItem] !== undefined) {
+          mutates[i] = true;
+        }
+        break;
+      }
       case "default":
       case "prefault":
       case "catch":
@@ -997,7 +1087,7 @@ export function extractIR(schema: unknown): CompiledIR {
         const key = visit(def.keyType, `${path}.<key>`);
         const value = visit(def.valueType, `${path}.<value>`);
         const partial = Boolean(def.partial);
-        const requiredKeys = partial ? null : getFiniteStringKeys(nodes, key);
+        const requiredKeys = partial ? null : getFiniteRecordKeys(nodes, key);
         return { kind: "record", key, value, partial, requiredKeys };
       }
 
@@ -1107,6 +1197,7 @@ export function extractIR(schema: unknown): CompiledIR {
     return n;
   });
 
-  const mutates = computeMutates(finalized);
-  return { rootId, nodes: finalized, mutates };
+  const { optin, optout } = computeOptionality(finalized);
+  const mutates = computeMutates(finalized, optin);
+  return { rootId, nodes: finalized, mutates, optin, optout };
 }

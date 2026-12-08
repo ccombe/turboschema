@@ -63,6 +63,66 @@ export function _prop(segment: string): typeof _ERR {
   return _ERR;
 }
 
+const HIGH_SURROGATE_RE = /[\uD800-\uDBFF]/;
+
+/**
+ * Counts Unicode code points in a string, matching Zod v4's util.codePointLength().
+ * Fast-paths ASCII/BMP strings via a single regex check.
+ */
+export function _codePointLength(str: string): number {
+  const units = str.length;
+  if (!HIGH_SURROGATE_RE.test(str)) return units;
+  let count = units;
+  for (let i = 0; i < units - 1; i++) {
+    if ((str.charCodeAt(i) & 0xfc00) === 0xd800 && (str.charCodeAt(i + 1) & 0xfc00) === 0xdc00) {
+      count--;
+      i++;
+    }
+  }
+  return count;
+}
+
+/**
+ * Matches Zod v4's util.isPlainObject().
+ */
+export function _isPlainObject(o: unknown): boolean {
+  if (typeof o !== "object" || o === null || Array.isArray(o)) return false;
+  const ctor: unknown = Reflect.get(o, "constructor");
+  if (ctor === undefined || typeof ctor !== "function") return true;
+  const prot: unknown = Reflect.get(ctor, "prototype");
+  if (typeof prot !== "object" || prot === null || Array.isArray(prot)) return false;
+  return Object.prototype.hasOwnProperty.call(prot, "isPrototypeOf");
+}
+
+/**
+ * Freezes a validated value for .readonly() without ever mutating the caller's input.
+ */
+export function _freeze(input: unknown, value: unknown): unknown {
+  if (typeof value !== "object" || value === null) return value;
+  if (Object.isFrozen(value)) return value;
+  if (value !== input) return Object.freeze(value);
+  if (Array.isArray(value)) return Object.freeze(value.slice());
+  if (value instanceof Set) return Object.freeze(new Set(value));
+  if (value instanceof Map) return Object.freeze(new Map(value));
+  if (value instanceof Date) return Object.freeze(new Date(value.getTime()));
+  if (value instanceof RegExp) return Object.freeze(new RegExp(value.source, value.flags));
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(value)) {
+    const propVal: unknown = Reflect.get(value, key);
+    if (key === "__proto__") {
+      Object.defineProperty(out, key, {
+        value: propVal,
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      });
+    } else {
+      out[key] = propVal;
+    }
+  }
+  return Object.freeze(out);
+}
+
 /**
  * Matches Zod v4's floatSafeRemainder (4x scaled Number.EPSILON tolerance).
  */
@@ -75,7 +135,7 @@ export function _floatSafeRemainder(val: number, step: number): number {
 }
 
 /**
- * Validates a URL string matching Zod v4's z.url() semantics.
+ * Validates a URL string matching Zod v4's z.url() / z.httpUrl() semantics.
  * Returns the (trimmed / optionally normalized) string on success, or null on failure.
  */
 export function _checkUrl(
@@ -85,6 +145,9 @@ export function _checkUrl(
   normalize?: boolean,
 ): string | null {
   const trimmed = raw.trim();
+  if (!normalize && protocol?.source === "^https?$" && !/^https?:\/\//i.test(trimmed)) {
+    return null;
+  }
   let url: URL;
   try {
     url = new URL(trimmed);
@@ -103,30 +166,102 @@ export function _checkUrl(
   return trimmed.replace(/[\t\n\r]/g, "");
 }
 
-const B64URL_RE = /^[A-Za-z0-9_-]+$/;
-
 /**
- * Validates a JWT string (3 base64url segments with JSON object header).
+ * Validates a JWT string matching Zod v4's isValidJWT().
  */
 export function _checkJwt(raw: string, alg?: string): boolean {
-  const parts = raw.split(".");
-  if (parts.length !== 3) return false;
-  const [header, payload, sig] = parts;
-  if (!header || !payload || !sig) return false;
-  if (!B64URL_RE.test(header) || !B64URL_RE.test(payload) || !B64URL_RE.test(sig)) {
-    return false;
-  }
   try {
-    const b64 = header.replace(/-/g, "+").replace(/_/g, "/");
-    const pad = b64.length % 4 === 0 ? "" : "=".repeat(4 - (b64.length % 4));
-    const decoded = atob(b64 + pad);
-    const parsed = JSON.parse(decoded);
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return false;
-    if (alg !== undefined && parsed.alg !== alg) return false;
+    const parts = raw.split(".");
+    if (parts.length !== 3) return false;
+    const header = parts[0];
+    if (!header) return false;
+    const parsed: unknown = JSON.parse(atob(header));
+    if (typeof parsed !== "object" || parsed === null) return false;
+    if ("typ" in parsed && Reflect.get(parsed, "typ") !== "JWT") return false;
+    const hdrAlg: unknown = Reflect.get(parsed, "alg");
+    if (!hdrAlg) return false;
+    if (alg && (!("alg" in parsed) || hdrAlg !== alg)) return false;
     return true;
   } catch {
     return false;
   }
+}
+
+const IPV6_ALPHABET_RE = /^[0-9a-fA-F:.]+$/;
+
+export function _checkIPv6(raw: string): boolean {
+  if (!IPV6_ALPHABET_RE.test(raw)) return false;
+  try {
+    new URL(`http://[${raw}]`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function _checkCIDRv6(raw: string): boolean {
+  const parts = raw.split("/");
+  if (parts.length !== 2) return false;
+  const address = parts[0];
+  const prefix = parts[1];
+  if (!address || !prefix) return false;
+  const prefixNum = Number(prefix);
+  if (`${prefixNum}` !== prefix || prefixNum < 0 || prefixNum > 128) return false;
+  return _checkIPv6(address);
+}
+
+export function _checkBase64(raw: string): boolean {
+  if (raw === "") return true;
+  if (/\s/.test(raw) || raw.length % 4 !== 0) return false;
+  try {
+    atob(raw);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const B64URL_CHARSET_RE = /^[A-Za-z0-9_-]*$/;
+
+export function _checkBase64URL(raw: string): boolean {
+  if (!B64URL_CHARSET_RE.test(raw)) return false;
+  const b64 = raw.replace(/[-_]/g, (c) => (c === "-" ? "+" : "/"));
+  const padded = b64.padEnd(Math.ceil(b64.length / 4) * 4, "=");
+  return _checkBase64(padded);
+}
+
+const CC_RE = /^\d(?:[ -]?\d){11,18}$/;
+const CC_LUHN_DOUBLE = [0, 2, 4, 6, 8, 1, 3, 5, 7, 9];
+
+export function _checkCreditCard(raw: string): boolean {
+  if (!CC_RE.test(raw)) return false;
+  const digits = raw.replace(/[- ]/g, "");
+  let len = digits.length;
+  let bit = 1;
+  let sum = 0;
+  while (len > 0) {
+    const val = digits.charCodeAt(--len) - 48;
+    bit ^= 1;
+    sum += bit ? (CC_LUHN_DOUBLE[val] ?? 0) : val;
+  }
+  return sum % 10 === 0;
+}
+
+const IBAN_RE = /^[A-Z]{2}(?!00|01|99)\d{2}[A-Z0-9]{11,30}$/;
+
+export function _checkIban(raw: string): boolean {
+  if (!IBAN_RE.test(raw)) return false;
+  let remainder = 0;
+  const len = raw.length;
+  for (let i = 4; i < len; i++) {
+    const code = raw.charCodeAt(i);
+    remainder = (code >= 65 ? remainder * 100 + (code - 55) : remainder * 10 + (code - 48)) % 97;
+  }
+  for (let i = 0; i < 4; i++) {
+    const code = raw.charCodeAt(i);
+    remainder = (code >= 65 ? remainder * 100 + (code - 55) : remainder * 10 + (code - 48)) % 97;
+  }
+  return remainder === 1;
 }
 
 /**
@@ -153,51 +288,36 @@ export function _str(value: string): string {
  */
 export function _mergeValues(a: unknown, b: unknown): unknown {
   if (a === b) return a;
-  if (
-    typeof a === "object" &&
-    a !== null &&
-    typeof b === "object" &&
-    b !== null
-  ) {
-    if (a instanceof Date && b instanceof Date) {
-      return a.getTime() === b.getTime() ? a : _ERR;
+  if (a instanceof Date && b instanceof Date) {
+    return a.getTime() === b.getTime() ? a : _ERR;
+  }
+  if (_isPlainObject(a) && _isPlainObject(b) && typeof a === "object" && a !== null && typeof b === "object" && b !== null) {
+    const out: Record<string, unknown> = {};
+    for (const [key, av] of Object.entries(a)) {
+      if (key === "__proto__") continue;
+      out[key] = av;
     }
-    if (Array.isArray(a) && Array.isArray(b)) {
-      if (a.length !== b.length) return _ERR;
-      const out = new Array(a.length);
-      for (let i = 0; i < a.length; i++) {
-        const m = _mergeValues(a[i], b[i]);
+    for (const [key, bv] of Object.entries(b)) {
+      if (key === "__proto__") continue;
+      if (Object.hasOwn(out, key)) {
+        const m = _mergeValues(out[key], bv);
         if (m === _ERR) return _ERR;
-        out[i] = m;
+        out[key] = m;
+      } else {
+        out[key] = bv;
       }
-      return out;
     }
-    if (!Array.isArray(a) && !Array.isArray(b)) {
-      const out: Record<string, unknown> = {};
-      for (const [key, av] of Object.entries(a)) {
-        if (key === "__proto__") {
-          Object.defineProperty(out, key, { value: av, enumerable: true, configurable: true, writable: true });
-        } else {
-          out[key] = av;
-        }
-      }
-      for (const [key, bv] of Object.entries(b)) {
-        if (Object.hasOwn(out, key)) {
-          const m = _mergeValues(out[key], bv);
-          if (m === _ERR) return _ERR;
-          if (key === "__proto__") {
-            Object.defineProperty(out, key, { value: m, enumerable: true, configurable: true, writable: true });
-          } else {
-            out[key] = m;
-          }
-        } else if (key === "__proto__") {
-          Object.defineProperty(out, key, { value: bv, enumerable: true, configurable: true, writable: true });
-        } else {
-          out[key] = bv;
-        }
-      }
-      return out;
+    return out;
+  }
+  if (Array.isArray(a) && Array.isArray(b)) {
+    if (a.length !== b.length) return _ERR;
+    const out = new Array<unknown>(a.length);
+    for (let i = 0; i < a.length; i++) {
+      const m = _mergeValues(a[i], b[i]);
+      if (m === _ERR) return _ERR;
+      out[i] = m;
     }
+    return out;
   }
   return _ERR;
 }

@@ -6,12 +6,23 @@
  * matching JSON.stringify() output for valid values of the schema.
  */
 
-import type { CompiledIR, IRNode, NodeId } from "./ir.ts";
+import type { CompiledIR, ConstExprIR, IRNode, NodeId } from "./ir.ts";
 
 export interface EmitStringifyOptions {
   /** Import specifier for zod-opt runtime helpers (default: "zod-opt/runtime"). */
   readonly runtimeSpecifier?: string;
 }
+
+const PROTO_KEYS = new Set<string>([
+  "__proto__",
+  "constructor",
+  "toString",
+  "valueOf",
+  "hasOwnProperty",
+  "isPrototypeOf",
+  "propertyIsEnumerable",
+  "toLocaleString",
+]);
 
 function jsString(s: string): string {
   return JSON.stringify(s);
@@ -24,7 +35,15 @@ function jsPropAccess(objExpr: string, key: string): string {
   return `${objExpr}[${jsString(key)}]`;
 }
 
-function canBeUndefined(nodes: ReadonlyArray<IRNode>, id: NodeId, visited = new Set<NodeId>()): boolean {
+/**
+ * True if a value valid for `id` may be omitted as an object property by JSON.stringify
+ * (i.e. could be `undefined`, a `function`, or a `symbol`), or if its stringifier may return `undefined`.
+ */
+function canOmitInObject(
+  nodes: ReadonlyArray<IRNode>,
+  id: NodeId,
+  visited = new Set<NodeId>(),
+): boolean {
   if (visited.has(id)) return true;
   visited.add(id);
   const n = nodes[id];
@@ -36,19 +55,147 @@ function canBeUndefined(nodes: ReadonlyArray<IRNode>, id: NodeId, visited = new 
     case "any":
     case "unknown":
       return true;
+    case "literal":
+      return n.values.includes(undefined);
+    case "nullable":
     case "readonly":
-    case "default":
     case "prefault":
+    case "nonoptional":
+      return canOmitInObject(nodes, n.inner, visited);
+    case "default":
     case "catch":
-      return canBeUndefined(nodes, n.inner, visited);
+      return (
+        (n.value.kind === "primitive" && n.value.value === undefined) ||
+        canOmitInObject(nodes, n.inner, visited)
+      );
+    case "pipe":
+      return canOmitInObject(nodes, n.out, visited);
     case "union":
-      return n.options.some((o) => canBeUndefined(nodes, o, visited));
+      return n.options.some((o) => canOmitInObject(nodes, o, visited));
+    case "intersection":
+      return canOmitInObject(nodes, n.left, visited) || canOmitInObject(nodes, n.right, visited);
     default:
       return false;
   }
 }
 
-function emitInlineExpr(nodes: ReadonlyArray<IRNode>, id: NodeId, expr: string, usedStr: () => void): string {
+/**
+ * Checks whether a static ConstExprIR (from .default() or .catch()) has a compatible
+ * runtime shape with the wrapped IRNode so specialized serialization is guaranteed safe.
+ */
+function isConstCompatibleWithNode(
+  nodes: ReadonlyArray<IRNode>,
+  expr: ConstExprIR,
+  targetId: NodeId,
+  visited = new Set<NodeId>(),
+): boolean {
+  if (visited.has(targetId)) return false;
+  visited.add(targetId);
+  const n = nodes[targetId];
+  if (!n) return false;
+
+  switch (n.kind) {
+    case "any":
+    case "unknown":
+      return true;
+    case "string":
+      return expr.kind === "primitive" && typeof expr.value === "string";
+    case "number":
+    case "nan":
+      return expr.kind === "primitive" && typeof expr.value === "number";
+    case "boolean":
+      return expr.kind === "primitive" && typeof expr.value === "boolean";
+    case "null":
+      return expr.kind === "primitive" && expr.value === null;
+    case "undefined":
+    case "void":
+      return expr.kind === "primitive" && expr.value === undefined;
+    case "bigint":
+      return expr.kind === "primitive" && typeof expr.value === "bigint";
+    case "date":
+      return expr.kind === "date";
+    case "literal":
+      return (
+        expr.kind === "primitive" &&
+        n.values.some((v) => Object.is(v, expr.value))
+      );
+    case "enum":
+      return (
+        expr.kind === "primitive" &&
+        (typeof expr.value === "string" || typeof expr.value === "number") &&
+        n.values.includes(expr.value)
+      );
+    case "array":
+      return (
+        expr.kind === "array" &&
+        expr.items.every((item) => isConstCompatibleWithNode(nodes, item, n.element, new Set(visited)))
+      );
+    case "tuple":
+      if (expr.kind !== "array") return false;
+      if (n.rest === null && expr.items.length !== n.items.length) return false;
+      if (expr.items.length < n.items.length) return false;
+      return expr.items.every((item, i) => {
+        const subId = i < n.items.length ? n.items[i] : n.rest;
+        return subId !== undefined && subId !== null && isConstCompatibleWithNode(nodes, item, subId, new Set(visited));
+      });
+    case "object": {
+      if (expr.kind !== "object") return false;
+      if (n.mode.kind === "loose" || n.mode.kind === "catchall") return true;
+      const activeKeys = new Set(
+        n.properties.filter((p) => p.key !== "__proto__").map((p) => p.key),
+      );
+      const entryMap = new Map(expr.entries);
+      for (const [k] of expr.entries) {
+        if (!activeKeys.has(k)) return false;
+      }
+      for (const prop of n.properties) {
+        if (prop.key === "__proto__") continue;
+        const val = entryMap.get(prop.key);
+        if (val === undefined) {
+          if (!canOmitInObject(nodes, prop.schema)) return false;
+        } else if (!isConstCompatibleWithNode(nodes, val, prop.schema, new Set(visited))) {
+          return false;
+        }
+      }
+      return true;
+    }
+    case "record":
+      return (
+        expr.kind === "object" &&
+        expr.entries.every(([, v]) => isConstCompatibleWithNode(nodes, v, n.value, new Set(visited)))
+      );
+    case "optional":
+      return (
+        (expr.kind === "primitive" && expr.value === undefined) ||
+        isConstCompatibleWithNode(nodes, expr, n.inner, visited)
+      );
+    case "nullable":
+      return (
+        (expr.kind === "primitive" && expr.value === null) ||
+        isConstCompatibleWithNode(nodes, expr, n.inner, visited)
+      );
+    case "nonoptional":
+    case "readonly":
+    case "prefault":
+      return isConstCompatibleWithNode(nodes, expr, n.inner, visited);
+    case "default":
+    case "catch":
+      return isConstCompatibleWithNode(nodes, expr, n.inner, visited);
+    case "pipe":
+      return isConstCompatibleWithNode(nodes, expr, n.out, visited);
+    case "union":
+      return n.options.some((opt) => isConstCompatibleWithNode(nodes, expr, opt, new Set(visited)));
+    default:
+      return false;
+  }
+}
+
+function emitInlineExpr(
+  nodes: ReadonlyArray<IRNode>,
+  id: NodeId,
+  expr: string,
+  usedStr: () => void,
+): string {
   const n = nodes[id];
   if (!n) return `s_${id}(${expr})`;
   switch (n.kind) {
@@ -80,13 +227,26 @@ function emitInlineExpr(nodes: ReadonlyArray<IRNode>, id: NodeId, expr: string, 
         return `('"' + ${expr} + '"')`;
       }
       if (n.values.length > 0 && n.values.every((v) => typeof v === "number")) {
-        return `("" + ${expr})`;
+        return `(Number.isFinite(${expr}) ? "" + ${expr} : "null")`;
       }
       return `s_${id}(${expr})`;
     }
     default:
       return `s_${id}(${expr})`;
   }
+}
+
+function emitArrayElementExpr(
+  nodes: ReadonlyArray<IRNode>,
+  id: NodeId,
+  expr: string,
+  usedStr: () => void,
+): string {
+  const raw = emitInlineExpr(nodes, id, expr, usedStr);
+  if (canOmitInObject(nodes, id)) {
+    return `((_e) => _e === undefined ? "null" : _e)(${raw})`;
+  }
+  return raw;
 }
 
 export function emitStringifierModule(ir: CompiledIR, options: EmitStringifyOptions = {}): string {
@@ -116,24 +276,30 @@ export function emitStringifierModule(ir: CompiledIR, options: EmitStringifyOpti
         lines.push(`  return "null";`);
         break;
       case "date":
-        lines.push(`  return '"' + v.toISOString() + '"';`);
+        lines.push(`  return Number.isNaN(v.getTime()) ? "null" : '"' + v.toISOString() + '"';`);
         break;
       case "literal":
       case "enum":
         lines.push(`  return JSON.stringify(v);`);
         break;
       case "optional":
-        lines.push(`  return v === undefined ? "null" : ${emitInlineExpr(ir.nodes, node.inner, "v", markStr)};`);
+        lines.push(`  return v === undefined ? undefined : ${emitInlineExpr(ir.nodes, node.inner, "v", markStr)};`);
         break;
       case "nullable":
         lines.push(`  return v === null ? "null" : ${emitInlineExpr(ir.nodes, node.inner, "v", markStr)};`);
         break;
       case "nonoptional":
       case "readonly":
-      case "default":
       case "prefault":
-      case "catch":
         lines.push(`  return ${emitInlineExpr(ir.nodes, node.inner, "v", markStr)};`);
+        break;
+      case "default":
+      case "catch":
+        if (isConstCompatibleWithNode(ir.nodes, node.value, node.inner)) {
+          lines.push(`  return ${emitInlineExpr(ir.nodes, node.inner, "v", markStr)};`);
+        } else {
+          lines.push(`  return JSON.stringify(v);`);
+        }
         break;
       case "pipe":
         lines.push(`  return ${emitInlineExpr(ir.nodes, node.out, "v", markStr)};`);
@@ -143,13 +309,16 @@ export function emitStringifierModule(ir: CompiledIR, options: EmitStringifyOpti
           lines.push(`  return JSON.stringify(v);`);
           break;
         }
-        if (node.properties.length === 0) {
+        const activeProps = node.properties.filter((p) => p.key !== "__proto__");
+        if (activeProps.length === 0) {
           lines.push(`  return "{}";`);
           break;
         }
-        const allRequired = node.properties.every((p) => !canBeUndefined(ir.nodes, p.schema));
-        if (allRequired) {
-          const parts = node.properties.map((p) => {
+        const allRequiredSafe = activeProps.every(
+          (p) => !canOmitInObject(ir.nodes, p.schema) && !PROTO_KEYS.has(p.key),
+        );
+        if (allRequiredSafe) {
+          const parts = activeProps.map((p) => {
             const keyPrefix = JSON.stringify(p.key) + ":";
             const valExpr = emitInlineExpr(ir.nodes, p.schema, jsPropAccess("v", p.key), markStr);
             return `${jsString(keyPrefix)} + ${valExpr}`;
@@ -158,15 +327,28 @@ export function emitStringifierModule(ir: CompiledIR, options: EmitStringifyOpti
         } else {
           lines.push(`  let _s = "{";`);
           lines.push(`  let _sep = "";`);
-          for (const p of node.properties) {
+          for (const p of activeProps) {
+            const keyLit = jsString(p.key);
             const access = jsPropAccess("v", p.key);
             const keyPrefix = jsString(JSON.stringify(p.key) + ":");
-            const maybeUndef = canBeUndefined(ir.nodes, p.schema);
-            if (maybeUndef) {
+            const maybeOmit = canOmitInObject(ir.nodes, p.schema);
+            const isProto = PROTO_KEYS.has(p.key);
+            if (maybeOmit || isProto) {
               const innerNode = ir.nodes[p.schema];
               const targetId = innerNode?.kind === "optional" ? innerNode.inner : p.schema;
               const valExpr = emitInlineExpr(ir.nodes, targetId, "_fv", markStr);
-              lines.push(`  { const _fv = ${access}; if (_fv !== undefined) { _s += _sep + ${keyPrefix} + ${valExpr}; _sep = ","; } }`);
+              const read = isProto ? `Object.hasOwn(v, ${keyLit}) ? ${access} : undefined` : access;
+              lines.push(`  {`);
+              lines.push(`    const _fv = ${read};`);
+              lines.push(`    if (_fv !== undefined && typeof _fv !== "function" && typeof _fv !== "symbol") {`);
+              if (canOmitInObject(ir.nodes, targetId)) {
+                lines.push(`      const _js = ${valExpr};`);
+                lines.push(`      if (_js !== undefined) { _s += _sep + ${keyPrefix} + _js; _sep = ","; }`);
+              } else {
+                lines.push(`      _s += _sep + ${keyPrefix} + ${valExpr}; _sep = ",";`);
+              }
+              lines.push(`    }`);
+              lines.push(`  }`);
             } else {
               const valExpr = emitInlineExpr(ir.nodes, p.schema, access, markStr);
               lines.push(`  _s += _sep + ${keyPrefix} + ${valExpr}; _sep = ",";`);
@@ -177,10 +359,11 @@ export function emitStringifierModule(ir: CompiledIR, options: EmitStringifyOpti
         break;
       }
       case "array": {
-        const elExpr = emitInlineExpr(ir.nodes, node.element, "v[_i]", markStr);
+        const firstExpr = emitArrayElementExpr(ir.nodes, node.element, "v[0]", markStr);
+        const elExpr = emitArrayElementExpr(ir.nodes, node.element, "v[_i]", markStr);
         lines.push(`  const _len = v.length;`);
         lines.push(`  if (_len === 0) return "[]";`);
-        lines.push(`  let _s = "[" + ${emitInlineExpr(ir.nodes, node.element, "v[0]", markStr)};`);
+        lines.push(`  let _s = "[" + ${firstExpr};`);
         lines.push(`  for (let _i = 1; _i < _len; _i++) _s += "," + ${elExpr};`);
         lines.push(`  return _s + "]";`);
         break;
@@ -190,9 +373,10 @@ export function emitStringifierModule(ir: CompiledIR, options: EmitStringifyOpti
           lines.push(`  return "[]";`);
           break;
         }
-        if (node.rest === null) {
+        const canShorten = node.items.some((itemId) => ir.optin[itemId] !== undefined);
+        if (node.rest === null && !canShorten) {
           const parts = node.items.map((itemId, i) =>
-            emitInlineExpr(ir.nodes, itemId, `v[${i}]`, markStr),
+            emitArrayElementExpr(ir.nodes, itemId, `v[${i}]`, markStr),
           );
           lines.push(`  return "[" + ${parts.join(` + "," + `)} + "]";`);
         } else {
@@ -202,13 +386,21 @@ export function emitStringifierModule(ir: CompiledIR, options: EmitStringifyOpti
       }
       case "record": {
         markStr();
-        const valExpr = emitInlineExpr(ir.nodes, node.value, "v[_k]", markStr);
+        const valExpr = emitInlineExpr(ir.nodes, node.value, "_rv", markStr);
+        const mayOmitVal = canOmitInObject(ir.nodes, node.value);
         lines.push(`  let _s = "{";`);
         lines.push(`  let _sep = "";`);
         lines.push(`  for (const _k in v) {`);
         lines.push(`    if (!Object.hasOwn(v, _k)) continue;`);
-        lines.push(`    if (v[_k] === undefined) continue;`);
-        lines.push(`    _s += _sep + _str(_k) + ":" + ${valExpr};`);
+        lines.push(`    const _rv = v[_k];`);
+        lines.push(`    if (_rv === undefined || typeof _rv === "function" || typeof _rv === "symbol") continue;`);
+        if (mayOmitVal) {
+          lines.push(`    const _js = ${valExpr};`);
+          lines.push(`    if (_js === undefined) continue;`);
+          lines.push(`    _s += _sep + _str(_k) + ":" + _js;`);
+        } else {
+          lines.push(`    _s += _sep + _str(_k) + ":" + ${valExpr};`);
+        }
         lines.push(`    _sep = ",";`);
         lines.push(`  }`);
         lines.push(`  return _s + "}";`);
@@ -217,6 +409,7 @@ export function emitStringifierModule(ir: CompiledIR, options: EmitStringifyOpti
       case "union": {
         if (node.discriminator) {
           const disc = node.discriminator;
+          lines.push(`  if (typeof v !== "object" || v === null) return JSON.stringify(v);`);
           lines.push(`  switch (${jsPropAccess("v", disc.key)}) {`);
           for (const c of disc.cases) {
             const lit =
