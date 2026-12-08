@@ -24,6 +24,35 @@ const PROTO_KEYS = new Set<string>([
   "toLocaleString",
 ]);
 
+function isArrayIndexKey(key: string): number {
+  if (key.length === 0 || key.length > 10) return -1;
+  if (key === "0") return 0;
+  if (key.charCodeAt(0) < 49 || key.charCodeAt(0) > 57) return -1;
+  for (let i = 1; i < key.length; i++) {
+    const c = key.charCodeAt(i);
+    if (c < 48 || c > 57) return -1;
+  }
+  const n = Number(key);
+  return n < 0xffffffff ? n : -1;
+}
+
+/**
+ * Sorts object properties into ECMAScript OrdinaryOwnPropertyKeys order:
+ * canonical array-index keys (0..2^32-2) ascending first, then remaining keys in declaration order.
+ */
+function orderObjectPropsForJson<T extends { readonly key: string }>(props: ReadonlyArray<T>): T[] {
+  const indexProps: Array<{ readonly idx: number; readonly prop: T }> = [];
+  const otherProps: T[] = [];
+  for (const prop of props) {
+    const idx = isArrayIndexKey(prop.key);
+    if (idx >= 0) indexProps.push({ idx, prop });
+    else otherProps.push(prop);
+  }
+  if (indexProps.length === 0) return [...props];
+  indexProps.sort((a, b) => a.idx - b.idx);
+  return [...indexProps.map((e) => e.prop), ...otherProps];
+}
+
 function jsString(s: string): string {
   return JSON.stringify(s);
 }
@@ -351,7 +380,10 @@ export function emitStringifierModule(ir: CompiledIR, options: EmitStringifyOpti
           lines.push(`  return JSON.stringify(v);`);
           break;
         }
-        const activeProps = node.properties.filter((p) => p.key !== "__proto__");
+        const rawActiveProps = node.preserveRef
+          ? node.properties
+          : node.properties.filter((p) => p.key !== "__proto__");
+        const activeProps = orderObjectPropsForJson(rawActiveProps);
         if (activeProps.length === 0) {
           lines.push(`  return "{}";`);
           break;

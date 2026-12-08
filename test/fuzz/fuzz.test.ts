@@ -29,6 +29,7 @@ import {
   type ExcessMode,
 } from "./effect.ts";
 import { runFuzzCampaign, verifySchemaCase } from "./lib.ts";
+import { runTypiaFuzzCampaign, verifyBundledTypiaCases, verifyTypiaTypeCase } from "./typia.ts";
 import { runValibotFuzzCampaign, verifyValibotSchemaCase } from "./valibot.ts";
 import { buildCompiledParser, buildCompiledStringifier } from "../helpers.ts";
 
@@ -201,6 +202,114 @@ describe("zod-opt randomized differential fuzzer", () => {
     const failures = await runEffectBundledAutoFuzz(20260409);
     expect(failures).toEqual([]);
   }, 90_000);
+
+  test("random @turboschema/typia TypeScript types (depth 2) match official typia predicates across is/assert/validate/equals/json/stringify + esbuild bundle", async () => {
+    const failures = await runTypiaFuzzCampaign({
+      schemaCount: 25,
+      inputsPerSchema: 40,
+      seed: 20260410,
+      maxDepth: 2,
+      bundleSampleCount: 6,
+    });
+    expect(failures).toEqual([]);
+  }, 60_000);
+
+  test("deep nested random @turboschema/typia TypeScript types (depth 3) match official typia predicates + bundled E2E differential", async () => {
+    const failures = await runTypiaFuzzCampaign({
+      schemaCount: 15,
+      inputsPerSchema: 35,
+      seed: 20260411,
+      maxDepth: 3,
+      bundleSampleCount: 4,
+    });
+    expect(failures).toEqual([]);
+
+    // Direct single-case + bundled E2E differential check on rich tagged & recursive types
+    const bundledFail = await verifyBundledTypiaCases([
+      {
+        tc: {
+          description: "tagged interface + discriminated union",
+          declarations: `
+            interface User {
+              id: string & tags.Format<"uuid">;
+              age: number & tags.Type<"int32"> & tags.Minimum<0>;
+              score: number & tags.MultipleOf<0.1>;
+              born: string & tags.Format<"date">;
+              ts: string & tags.Format<"date-time">;
+              tags: (string & tags.MinLength<1>)[] & tags.MaxItems<4>;
+            }
+          `,
+          typeExpr: `User`,
+          oracle: (v, strict) => {
+            if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
+            const id = Reflect.get(v, "id");
+            const age = Reflect.get(v, "age");
+            const score = Reflect.get(v, "score");
+            const born = Reflect.get(v, "born");
+            const tsVal = Reflect.get(v, "ts");
+            const tagsVal = Reflect.get(v, "tags");
+            if (id !== "550e8400-e29b-41d4-a716-446655440000") return false;
+            if (typeof age !== "number" || !Number.isInteger(age) || age < 0 || age > 2147483647) return false;
+            if (score !== 0.3 && score !== 1.0) return false;
+            if (born !== "2024-02-29") return false;
+            if (tsVal !== "2016-12-31T23:59:60Z") return false;
+            if (!Array.isArray(tagsVal) || tagsVal.length > 4 || !tagsVal.every((t) => typeof t === "string" && t.length >= 1)) return false;
+            if (strict && Object.keys(v).some((k) => !["id", "age", "score", "born", "ts", "tags"].includes(k))) return false;
+            return true;
+          },
+          sampleArb: fc.constant(null),
+        },
+        inputs: [
+          {
+            id: "550e8400-e29b-41d4-a716-446655440000",
+            age: 30,
+            score: 0.3,
+            born: "2024-02-29",
+            ts: "2016-12-31T23:59:60Z",
+            tags: ["ok"],
+          },
+          {
+            id: "550e8400-e29b-41d4-a716-446655440000",
+            age: 30,
+            score: 0.3,
+            born: "2024-02-29",
+            ts: "2016-12-31T23:59:60Z",
+            tags: ["ok"],
+            extra: 1,
+          },
+          {
+            id: "550e8400-e29b-41d4-a716-446655440000",
+            age: 30,
+            score: 6.4e-323,
+            born: "2024-02-29",
+            ts: "2016-12-31T23:59:60Z",
+            tags: ["ok"],
+          },
+          {
+            id: "550e8400-e29b-41d4-a716-446655440000",
+            age: 30,
+            score: 0.3,
+            born: "2024-02-29",
+            ts: "2024-03-15T12:00:60Z",
+            tags: ["ok"],
+          },
+        ],
+      },
+    ]);
+    expect(bundledFail).toBeNull();
+
+    const singleFail = await verifyTypiaTypeCase(
+      {
+        description: "float boundary",
+        declarations: "",
+        typeExpr: `number & tags.Type<"float">`,
+        oracle: (v) => typeof v === "number" && Number.isFinite(v) && v >= -34028235e31 && v <= 34028235e31,
+        sampleArb: fc.constant(0),
+      },
+      [3.4028235e38, -3.4028235e38, 3.5e38, Number.NaN, Number.POSITIVE_INFINITY, 0],
+    );
+    expect(singleFail).toBeNull();
+  }, 60_000);
 });
 
 describe("zod-opt regression tests for fuzz-discovered bugs", () => {

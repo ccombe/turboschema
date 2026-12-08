@@ -1019,3 +1019,152 @@ export const f = (x: unknown) => typia.assert<Bad>(x);
     }
   });
 });
+
+describe("@turboschema/typia — regression tests for fuzz-discovered parity bugs", () => {
+  test("tags.MultipleOf uses exact BigInt decimal divisibility (rejects subnormals & non-positive divisors)", async () => {
+    const src = `
+      import type { tags } from "typia";
+      export type MultTenth = number & tags.MultipleOf<0.1>;
+      export type MultHalf = number & tags.MultipleOf<0.5>;
+      export type MultNeg = number & tags.MultipleOf<-2>;
+    `;
+    const { validator: tenth } = await compileTypeValidator(src, "MultTenth");
+    expect(tenth.is(0)).toBe(true);
+    expect(tenth.is(0.3)).toBe(true);
+    expect(tenth.is(-0.7)).toBe(true);
+    expect(tenth.is(0.35)).toBe(false);
+    expect(tenth.is(6.4e-323)).toBe(false);
+    expect(tenth.is(1.0485571550985959e-194)).toBe(false);
+
+    const { validator: half } = await compileTypeValidator(src, "MultHalf");
+    expect(half.is(1.5)).toBe(true);
+    expect(half.is(6.4e-323)).toBe(false);
+    expect(half.is(5.947591396269329e-71)).toBe(false);
+
+    const { validator: neg } = await compileTypeValidator(src, "MultNeg");
+    expect(neg.is(4)).toBe(false);
+    expect(neg.is(0)).toBe(false);
+  });
+
+  test("tags.Format<'date-time'>, 'time', and 'regex' match official typia leap-second & RegExp rules", async () => {
+    const src = `
+      import type { tags } from "typia";
+      export type Dt = string & tags.Format<"date-time">;
+      export type Tm = string & tags.Format<"time">;
+      export type Re = string & tags.Format<"regex">;
+    `;
+    const { validator: dt } = await compileTypeValidator(src, "Dt");
+    expect(dt.is("2016-12-31T23:59:60Z")).toBe(true);
+    expect(dt.is("2016-06-30T23:59:60Z")).toBe(true);
+    expect(dt.is("2017-01-01T00:59:60+01:00")).toBe(true);
+    expect(dt.is("2024-03-15T12:00:60Z")).toBe(false);
+    expect(dt.is("2024-01-01T23:59:60Z")).toBe(false);
+
+    const { validator: tm } = await compileTypeValidator(src, "Tm");
+    expect(tm.is("23:59:60Z")).toBe(true);
+    expect(tm.is("00:59:60+01:00")).toBe(true);
+    expect(tm.is("22:59:60-01:00")).toBe(true);
+    expect(tm.is("12:00:60Z")).toBe(false);
+
+    const { validator: re } = await compileTypeValidator(src, "Re");
+    expect(re.is("^[a-z]+$")).toBe(true);
+    expect(re.is("")).toBe(true);
+    expect(re.is("[unclosed")).toBe(false);
+  });
+
+  test("tags.Type<'float'> matches official typia _isTypeFloat bounds (±34028235e31)", async () => {
+    const src = `
+      import type { tags } from "typia";
+      export type F = number & tags.Type<"float">;
+    `;
+    const { validator } = await compileTypeValidator(src, "F");
+    expect(validator.is(3.4028235e38)).toBe(true);
+    expect(validator.is(-3.4028235e38)).toBe(true);
+    expect(validator.is(3.5e38)).toBe(false);
+    expect(validator.is(-3.5e38)).toBe(false);
+  });
+
+  test("Record<number|string, T> validates own __proto__ keys & preserves zero-copy references", async () => {
+    const src = `
+      export type NumRec = Record<number, number>;
+      export type StrRec = Record<string, number>;
+      export type OptTuple = [string, number?];
+      export type MapWithOptTuple = Map<string, [string, number?]>;
+      export interface ReqUndef { a: undefined; b: string | undefined; }
+    `;
+    const protoPolluted = Object.defineProperty({}, "__proto__", {
+      value: { polluted: true },
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+    const protoValidNum = Object.defineProperty({}, "__proto__", {
+      value: 42,
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+
+    const { validator: numRec } = await compileTypeValidator(src, "NumRec");
+    expect(numRec.is(protoPolluted)).toBe(false);
+    const okNum = { "0": 1, "2": 3 };
+    expect(numRec.parse(okNum)).toBe(okNum);
+
+    const { validator: strRec } = await compileTypeValidator(src, "StrRec");
+    expect(strRec.is(protoPolluted)).toBe(false);
+    expect(strRec.is(protoValidNum)).toBe(true);
+    expect(strRec.parse(protoValidNum)).toBe(protoValidNum);
+
+    const { validator: optTup } = await compileTypeValidator(src, "OptTuple");
+    const shortTup = ["a"];
+    expect(optTup.parse(shortTup)).toBe(shortTup);
+
+    const { validator: mapTup } = await compileTypeValidator(src, "MapWithOptTuple");
+    const m = new Map<string, [string, number?]>([["k", ["a"]]]);
+    expect(mapTup.parse(m)).toBe(m);
+
+    const { validator: reqUndef } = await compileTypeValidator(src, "ReqUndef");
+    const empty = {};
+    expect(reqUndef.is(empty)).toBe(true);
+    expect(reqUndef.parse(empty)).toBe(empty);
+  });
+
+  test("validate<T> _valueAt recovers values for Map numeric keys & dotted object keys; stringify orders array-index keys & preserves declared __proto__", async () => {
+    const src = `
+      export type NumMap = Map<number, string>;
+      export interface Dotted { "a.b": number; }
+      export interface IndexOrder { id: number; "0": number; "2": number; }
+      export interface DeclaredProto { ["__proto__"]: number; a: string; }
+    `;
+
+    const { validator: numMap } = await compileTypeValidator(src, "NumMap");
+    const mapRes = numMap.safeParse(new Map<unknown, unknown>([[42, 999]]));
+    expect(mapRes.success).toBe(false);
+    if (!mapRes.success) {
+      expect(mapRes.errors[0]?.path).toBe("$input[42]");
+      expect(mapRes.errors[0]?.value).toBe(999);
+    }
+
+    const { validator: dotted } = await compileTypeValidator(src, "Dotted");
+    const dotRes = dotted.safeParse({ "a.b": "bad" });
+    expect(dotRes.success).toBe(false);
+    if (!dotRes.success) {
+      expect(dotRes.errors[0]?.path).toBe("$input.a.b");
+      expect(dotRes.errors[0]?.value).toBe("bad");
+    }
+
+    const { stringify: idxStr } = await compileTypeStringify(src, "IndexOrder");
+    const idxObj = { id: 1, "0": 2, "2": 3 };
+    expect(idxStr(idxObj)).toBe(JSON.stringify(idxObj));
+
+    const { stringify: protoStr } = await compileTypeStringify(src, "DeclaredProto");
+    const protoObj = Object.defineProperty({}, "__proto__", {
+      value: 42,
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+    Reflect.set(protoObj, "a", "hi");
+    expect(protoStr(protoObj)).toBe(JSON.stringify(protoObj));
+  });
+});

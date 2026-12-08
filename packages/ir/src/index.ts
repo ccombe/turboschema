@@ -38,6 +38,9 @@ export type StringCheckIR =
   | { readonly kind: "base64url" }
   | { readonly kind: "credit_card" }
   | { readonly kind: "iban" }
+  | { readonly kind: "typia_date_time" }
+  | { readonly kind: "typia_time" }
+  | { readonly kind: "typia_regex" }
   | {
       readonly kind: "string_pred";
       readonly pred: "trimmed" | "lowercased" | "uppercased" | "capitalized" | "uncapitalized";
@@ -67,6 +70,8 @@ export type NumberCheckIR =
       readonly exact?: boolean;
       /** Decimal-fixed remainder matching Effect v3 Number.remainder(v, k) === 0 semantics. */
       readonly decimalFixed?: boolean;
+      /** Exact BigInt decimal divisibility (Typia _isMultipleOf semantics). */
+      readonly decimal?: boolean;
     };
 
 export type BigIntFormatIR = "int64" | "uint64";
@@ -191,8 +196,16 @@ export type IRNode =
       readonly plainObjectOnly?: boolean;
       /** When true, declared properties whose output is `undefined` are omitted (Yup non-strict object cast). */
       readonly omitUndefinedProps?: boolean;
+      /** When true, validates in-place and returns the exact input reference without stripping/cloning (Typia semantics). */
+      readonly preserveRef?: boolean;
     }
-  | { readonly kind: "array"; readonly element: NodeId; readonly checks: ReadonlyArray<LengthCheckIR> }
+  | {
+      readonly kind: "array";
+      readonly element: NodeId;
+      readonly checks: ReadonlyArray<LengthCheckIR>;
+      /** When true, validates in-place and returns the exact input reference without densifying sparse arrays (Typia semantics). */
+      readonly preserveRef?: boolean;
+    }
   | {
       readonly kind: "tuple";
       readonly items: ReadonlyArray<NodeId>;
@@ -204,6 +217,8 @@ export type IRNode =
       readonly exactLength?: boolean;
       /** When true, only items explicitly wrapped in an `optional` node may be omitted (Effect Tuple semantics). */
       readonly explicitOptionalOnly?: boolean;
+      /** When true, validates in-place and returns the exact input reference (Typia semantics). */
+      readonly preserveRef?: boolean;
     }
   | {
       readonly kind: "record";
@@ -221,6 +236,8 @@ export type IRNode =
       readonly validateProtoKey?: boolean;
       /** When true, uses non-null non-array object check and string-only keys (Effect Predicate.isRecord semantics). */
       readonly looseObjectGuard?: boolean;
+      /** When true, validates every own enumerable key (including __proto__) in-place and returns the exact input reference (Typia semantics). */
+      readonly validateAllOwnKeys?: boolean;
     }
   | {
       readonly kind: "set";
@@ -659,22 +676,26 @@ export function computeMutates(
         break;
       case "object":
         if (
-          n.mode.kind === "strip" ||
-          n.omitUndefinedProps === true ||
-          n.properties.some((p) => p.key === "__proto__")
+          !n.preserveRef &&
+          (n.mode.kind === "strip" ||
+            n.omitUndefinedProps === true ||
+            n.properties.some((p) => p.key === "__proto__"))
         ) {
           mutates[i] = true;
         }
         break;
       case "tuple": {
         const lastItem = n.items[n.items.length - 1];
-        if (n.stripExtra || (!n.exactLength && lastItem !== undefined && optin[lastItem] !== undefined)) {
+        if (
+          !n.preserveRef &&
+          (n.stripExtra || (!n.exactLength && lastItem !== undefined && optin[lastItem] !== undefined))
+        ) {
           mutates[i] = true;
         }
         break;
       }
       case "record":
-        if (n.skipInvalidKeys || n.preserveInvalidKeys) mutates[i] = true;
+        if ((!n.validateAllOwnKeys && n.skipInvalidKeys) || n.preserveInvalidKeys) mutates[i] = true;
         break;
       case "optional":
         if (n.omitNull) mutates[i] = true;

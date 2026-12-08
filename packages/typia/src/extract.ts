@@ -405,6 +405,18 @@ function applyStringTags(tags: ReadonlyArray<ExtractedTag>, path: string): Strin
           // Documentation-only in Typia (_isFormatPassword = () => true)
           break;
         }
+        if (tag.value === "date-time") {
+          checks.push({ kind: "typia_date_time" });
+          break;
+        }
+        if (tag.value === "time") {
+          checks.push({ kind: "typia_time" });
+          break;
+        }
+        if (tag.value === "regex") {
+          checks.push({ kind: "typia_regex" });
+          break;
+        }
         const spec = TYPIA_FORMAT_REGEXES[tag.value];
         if (!spec) {
           fail(path, `unsupported tags.Format<${JSON.stringify(tag.value)}>`);
@@ -470,7 +482,11 @@ function applyNumberTypeTag(value: string, path: string, checks: NumberCheckIR[]
       );
       break;
     case "float":
-      checks.push({ kind: "format", format: "float32" });
+      // Match official typia `_isTypeFloat` bounds (±34028235e31).
+      checks.push(
+        { kind: "gt", value: -34028235e31, inclusive: true },
+        { kind: "lt", value: 34028235e31, inclusive: true },
+      );
       break;
     case "double":
       checks.push({ kind: "format", format: "float64" });
@@ -519,7 +535,7 @@ function applyNumberTags(tags: ReadonlyArray<ExtractedTag>, path: string): Numbe
         if (typeof tag.value !== "number" || !Number.isFinite(tag.value) || tag.value === 0) {
           fail(path, "tags.MultipleOf on number requires a non-zero finite numeric literal");
         }
-        checks.push({ kind: "multiple_of", value: tag.value });
+        checks.push({ kind: "multiple_of", value: tag.value, decimal: true });
         break;
       default:
         fail(path, `unsupported number tag '${tag.kind}'`);
@@ -761,6 +777,7 @@ export function extractTypeIR(
         value: valId,
         partial: true,
         requiredKeys: null,
+        validateAllOwnKeys: true,
       };
       return id;
     }
@@ -774,6 +791,7 @@ export function extractTypeIR(
         value: valId,
         partial: true,
         requiredKeys: null,
+        validateAllOwnKeys: true,
       };
       return id;
     }
@@ -815,6 +833,7 @@ export function extractTypeIR(
       kind: "object",
       mode,
       properties: irProps,
+      preserveRef: true,
     };
     return id;
   }
@@ -971,7 +990,7 @@ export function extractTypeIR(
       }
     }
 
-    nodes[id] = { kind: "tuple", items, rest };
+    nodes[id] = { kind: "tuple", items, rest, preserveRef: true };
     return id;
   }
 
@@ -1000,7 +1019,7 @@ export function extractTypeIR(
         fail(path, "could not resolve array element type");
       }
       const element = visit(elemType, [], `${path}[]`, depth + 1);
-      nodes[id] = { kind: "array", element, checks };
+      nodes[id] = { kind: "array", element, checks, preserveRef: true };
       return id;
     }
 

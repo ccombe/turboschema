@@ -198,8 +198,12 @@ export function _valueAt(root: unknown, path: string): unknown {
       let end = i;
       while (end < len && path.charAt(end) !== "." && path.charAt(end) !== "[") end++;
       const key = path.slice(i, end);
-      i = end;
       if (key === "<key>") return cur;
+      if (end < len && path.charAt(end) === "." && !Object.hasOwn(cur, key)) {
+        const rest = path.slice(i);
+        if (Object.hasOwn(cur, rest)) return Reflect.get(cur, rest);
+      }
+      i = end;
       cur = Reflect.get(cur, key);
     } else if (ch === "[") {
       const close = path.indexOf("]", i + 1);
@@ -207,7 +211,18 @@ export function _valueAt(root: unknown, path: string): unknown {
       const raw = path.slice(i + 1, close);
       i = close + 1;
       if (cur instanceof Map) {
-        cur = cur.get(raw);
+        if (cur.has(raw)) {
+          cur = cur.get(raw);
+        } else {
+          let found: unknown = undefined;
+          for (const [mk, mv] of cur) {
+            if (String(mk) === raw) {
+              found = mv;
+              break;
+            }
+          }
+          cur = found;
+        }
       } else if (cur instanceof Set) {
         const targetIdx = Number(raw);
         let idx = 0;
@@ -639,4 +654,91 @@ export function _yupCoerceDate(v: unknown): unknown {
   }
   const ms = parseYupIsoDate(str);
   return Number.isNaN(ms) ? v : new Date(ms);
+}
+
+const TYPIA_DAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+const TYPIA_DT_RE =
+  /^([0-9]{4})-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])[Tt]([01][0-9]|2[0-3]):([0-5][0-9]):([0-5][0-9]|60)(?:\.[0-9]+)?(?:[Zz]|([+-])([01][0-9]|2[0-3]):([0-5][0-9]))$/;
+const TYPIA_TIME_RE =
+  /^([01][0-9]|2[0-3]):([0-5][0-9]):([0-5][0-9]|60)(?:\.[0-9]+)?(?:[Zz]|([+-])([01][0-9]|2[0-3]):([0-5][0-9]))$/;
+
+/**
+ * Matches official typia's `_isFormatDateTime` (Gregorian calendar + UTC leap-second boundary).
+ */
+export function _checkTypiaDateTime(str: string): boolean {
+  const m = TYPIA_DT_RE.exec(str);
+  if (m === null) return false;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const leap = month === 2 && (year % 400 === 0 || (year % 4 === 0 && year % 100 !== 0)) ? 1 : 0;
+  const maxDay = (TYPIA_DAYS[month - 1] ?? 31) + leap;
+  if (day > maxDay) return false;
+  if (m[6] !== "60") return true;
+  const instant = new Date(0);
+  instant.setUTCFullYear(year, month - 1, day);
+  instant.setUTCHours(Number(m[4]), Number(m[5]), 0, 0);
+  const offset = m[7] === undefined ? 0 : (m[7] === "+" ? 1 : -1) * (Number(m[8]) * 60 + Number(m[9]));
+  instant.setUTCMinutes(instant.getUTCMinutes() - offset);
+  return (
+    instant.getUTCHours() === 23 &&
+    instant.getUTCMinutes() === 59 &&
+    ((instant.getUTCMonth() === 5 && instant.getUTCDate() === 30) ||
+      (instant.getUTCMonth() === 11 && instant.getUTCDate() === 31))
+  );
+}
+
+/**
+ * Matches official typia's `_isFormatTime` (RFC 3339 time + UTC 23:59 leap-second boundary).
+ */
+export function _checkTypiaTime(str: string): boolean {
+  const m = TYPIA_TIME_RE.exec(str);
+  if (m === null) return false;
+  if (m[3] !== "60") return true;
+  const offset = m[4] === undefined ? 0 : (m[4] === "+" ? 1 : -1) * (Number(m[5]) * 60 + Number(m[6]));
+  return (((Number(m[1]) * 60 + Number(m[2]) - offset) % 1440) + 1440) % 1440 === 1439;
+}
+
+/**
+ * Matches official typia's `_isFormatRegex`.
+ */
+export function _checkTypiaRegex(str: string): boolean {
+  try {
+    new RegExp(str);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function decomposeDecimal(value: number): { readonly coef: bigint; readonly exp: number } | null {
+  if (!Number.isFinite(value)) return null;
+  const parts = value.toString().split("e");
+  const mantissa = parts[0] ?? "0";
+  const expText = parts[1] ?? "0";
+  const neg = mantissa.startsWith("-");
+  const unsigned = neg ? mantissa.slice(1) : mantissa;
+  const dot = unsigned.indexOf(".");
+  const decimals = dot === -1 ? 0 : unsigned.length - dot - 1;
+  const digits = BigInt(unsigned.replace(".", ""));
+  return { coef: neg ? -digits : digits, exp: Number(expText) - decimals };
+}
+
+/**
+ * Matches official typia's `_isMultipleOf` using exact BigInt decimal decomposition.
+ * Rejects non-finite values, non-positive divisors, and subnormal false-positives.
+ */
+export function _isDecimalMultipleOf(value: number, multipleOf: number): boolean {
+  if (!Number.isFinite(value) || !Number.isFinite(multipleOf) || multipleOf <= 0) return false;
+  if (Number.isSafeInteger(value) && Number.isSafeInteger(multipleOf)) {
+    return value % multipleOf === 0;
+  }
+  const divisor = decomposeDecimal(multipleOf);
+  const dividend = decomposeDecimal(value);
+  if (divisor === null || dividend === null || divisor.coef <= 0n) return false;
+  const expDiff = dividend.exp - divisor.exp;
+  if (expDiff >= 0) {
+    return (dividend.coef * 10n ** BigInt(expDiff)) % divisor.coef === 0n;
+  }
+  return dividend.coef % (divisor.coef * 10n ** BigInt(-expDiff)) === 0n;
 }

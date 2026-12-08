@@ -276,6 +276,18 @@ class ParseEmitter {
               this.runtimeImports.add("_checkIban");
               lines.push(`${indent}if (!_checkIban(${vVar})) ${this.failStmt('"invalid iban"', propSegExpr)}`);
               break;
+            case "typia_date_time":
+              this.runtimeImports.add("_checkTypiaDateTime");
+              lines.push(`${indent}if (!_checkTypiaDateTime(${vVar})) ${this.failStmt('"invalid date-time"', propSegExpr)}`);
+              break;
+            case "typia_time":
+              this.runtimeImports.add("_checkTypiaTime");
+              lines.push(`${indent}if (!_checkTypiaTime(${vVar})) ${this.failStmt('"invalid time"', propSegExpr)}`);
+              break;
+            case "typia_regex":
+              this.runtimeImports.add("_checkTypiaRegex");
+              lines.push(`${indent}if (!_checkTypiaRegex(${vVar})) ${this.failStmt('"invalid regex"', propSegExpr)}`);
+              break;
             case "string_pred":
               lines.push(emitStringPredLine(this.checkHooks, c.pred, vVar, indent, propSegExpr));
               break;
@@ -354,7 +366,10 @@ class ParseEmitter {
               break;
             }
             case "multiple_of":
-              if (c.exact) {
+              if (c.decimal) {
+                this.runtimeImports.add("_isDecimalMultipleOf");
+                lines.push(`${indent}if (!_isDecimalMultipleOf(${vVar}, ${jsPrimitive(c.value)})) ${this.failStmt(`"expected multiple of ${c.value}"`, propSegExpr)}`);
+              } else if (c.exact) {
                 lines.push(`${indent}if (${vVar} % ${jsPrimitive(c.value)} !== 0) ${this.failStmt(`"expected multiple of ${c.value}"`, propSegExpr)}`);
               } else if (c.decimalFixed) {
                 this.runtimeImports.add("_effectRemainder");
@@ -438,6 +453,57 @@ class ParseEmitter {
 
     const effectiveMode =
       suppressStrict && node.mode.kind === "strict" ? ({ kind: "strip" } as const) : node.mode;
+
+    if (node.preserveRef && !mut && effectiveMode.kind !== "strip") {
+      if (node.properties.length > 0 || effectiveMode.kind === "catchall") this.useProp();
+      for (const [idx, prop] of node.properties.entries()) {
+        const segLit = jsString(`.${prop.key}`);
+        const readExpr = jsPropAccess("v", prop.key);
+        const fVar = `_f${idx}`;
+        const propNode = this.ir.nodes[prop.schema];
+        if (this.ir.optin[prop.schema] === "optional" && propNode?.kind === "optional") {
+          const optInline = this.tryEmitInlineLeaf(propNode.inner, fVar, "    ", segLit);
+          lines.push(`  const ${fVar} = ${readExpr};`);
+          lines.push(`  if (${fVar} !== undefined) {`);
+          if (optInline) {
+            lines.push(...optInline);
+          } else {
+            lines.push(`    if (${this.callFn(propNode.inner)}(${fVar}) === _ERR) return _prop(${segLit});`);
+          }
+          lines.push(`  }`);
+        } else {
+          const inlineLines = this.tryEmitInlineLeaf(prop.schema, fVar, "  ", segLit);
+          lines.push(`  const ${fVar} = ${readExpr};`);
+          if (inlineLines) {
+            lines.push(...inlineLines);
+          } else {
+            lines.push(`  if (${this.callFn(prop.schema)}(${fVar}) === _ERR) return _prop(${segLit});`);
+          }
+        }
+      }
+      if (effectiveMode.kind === "strict") {
+        if (node.properties.length === 0) {
+          lines.push(`  if (Object.keys(v).length > 0) return _fail("unrecognized keys");`);
+        } else if (node.properties.length <= 6) {
+          const neq = node.properties.map((p) => `_k !== ${jsString(p.key)}`).join(" && ");
+          lines.push(`  for (const _k of Object.keys(v)) { if (${neq}) return _fail("unrecognized keys"); }`);
+        } else {
+          const ks = this.addKeySet(node.properties.map((p) => p.key));
+          lines.push(`  for (const _k of Object.keys(v)) { if (!${ks}.has(_k)) return _fail("unrecognized keys"); }`);
+        }
+      } else if (effectiveMode.kind === "catchall") {
+        const catchCall = this.callFn(effectiveMode.schema);
+        if (node.properties.length === 0) {
+          lines.push(`  for (const _k of Object.keys(v)) { if (${catchCall}(v[_k]) === _ERR) return _prop("." + _k); }`);
+        } else {
+          const ks = this.addKeySet(node.properties.map((p) => p.key));
+          lines.push(`  for (const _k of Object.keys(v)) { if (!${ks}.has(_k) && ${catchCall}(v[_k]) === _ERR) return _prop("." + _k); }`);
+        }
+      }
+      lines.push(`  return v;`);
+      return lines;
+    }
+
     const needsOutputObj = mut || effectiveMode.kind === "strip";
     if (needsOutputObj) {
       lines.push(`  const _o = {};`);
@@ -1100,7 +1166,7 @@ class ParseEmitter {
           lines.push(`  }`);
           lines.push(`  return _out;`);
         } else {
-          const checkHoles = mayAcceptUndefined(this.ir.nodes, node.element);
+          const checkHoles = !node.preserveRef && mayAcceptUndefined(this.ir.nodes, node.element);
           const inlineEl = this.tryEmitInlineLeaf(node.element, "_el", "    ", '"[" + _i + "]"');
           if (inlineEl) {
             if (checkHoles) lines.push(`  let _hole = false;`);
@@ -1137,6 +1203,38 @@ class ParseEmitter {
         lines.push(`  if (!Array.isArray(v)) return _fail("expected tuple");`);
         if (node.checks && node.checks.length > 0) {
           lines.push(...emitLengthChecks(node.checks));
+        }
+
+        if (node.preserveRef && !mut) {
+          let reqCount = node.items.length;
+          for (let i = node.items.length - 1; i >= 0; i--) {
+            const itemId = node.items[i];
+            if (itemId !== undefined && this.ir.optin[itemId] !== undefined) reqCount = i;
+            else break;
+          }
+          if (node.rest === null) {
+            if (reqCount === node.items.length) {
+              lines.push(`  if (v.length !== ${node.items.length}) return _fail("expected tuple of length ${node.items.length}");`);
+            } else {
+              lines.push(`  if (v.length < ${reqCount} || v.length > ${node.items.length}) return _fail("invalid tuple length");`);
+            }
+          } else if (reqCount > 0) {
+            lines.push(`  if (v.length < ${reqCount}) return _fail("expected tuple of length >= ${reqCount}");`);
+          }
+          for (let i = 0; i < node.items.length; i++) {
+            const itemId = node.items[i];
+            if (itemId === undefined) continue;
+            if (i < reqCount) {
+              lines.push(`  if (${this.callFn(itemId)}(v[${i}]) === _ERR) return _prop("[${i}]");`);
+            } else {
+              lines.push(`  if (${i} < v.length && ${this.callFn(itemId)}(v[${i}]) === _ERR) return _prop("[${i}]");`);
+            }
+          }
+          if (node.rest !== null) {
+            lines.push(`  for (let _i = ${node.items.length}; _i < v.length; _i++) { if (${this.callFn(node.rest)}(v[_i]) === _ERR) return _prop("[" + _i + "]"); }`);
+          }
+          lines.push(`  return v;`);
+          break;
         }
 
         if (node.stripExtra) {
@@ -1301,6 +1399,22 @@ class ParseEmitter {
 
       case "record": {
         this.useProp();
+        if (node.validateAllOwnKeys && !mut) {
+          lines.push(`  if (typeof v !== "object" || v === null || Array.isArray(v)) return _fail("expected record object");`);
+          const keyNode = this.ir.nodes[node.key];
+          const isNumKey = keyNode?.kind === "number";
+          if (isNumKey) this.usesNumKeyRegex = true;
+          lines.push(`  for (const _k of Object.keys(v)) {`);
+          if (isNumKey) {
+            lines.push(`    if (!_NUM_KEY_RE.test(_k) || ${this.callFn(node.key)}(Number(_k)) === _ERR) return _prop("." + _k);`);
+          } else if (keyNode?.kind !== "string" || keyNode.checks.length > 0) {
+            lines.push(`    if (${this.callFn(node.key)}(_k) === _ERR) return _prop("." + _k);`);
+          }
+          lines.push(`    if (${this.callFn(node.value)}(v[_k]) === _ERR) return _prop("." + _k);`);
+          lines.push(`  }`);
+          lines.push(`  return v;`);
+          break;
+        }
         if (node.looseObjectGuard) {
           lines.push(`  if (typeof v !== "object" || v === null || Array.isArray(v)) return _fail("expected record object");`);
         } else if (node.skipProtoKeys) {

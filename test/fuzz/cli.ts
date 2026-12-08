@@ -2,11 +2,12 @@
  * Deep differential fuzzing runner (`bun run fuzz`).
  *
  * Usage:
- *   bun run fuzz [--schemas=500] [--inputs=80] [--depth=3] [--seed=12345] [--zod-only|--valibot-only|--effect-only]
+ *   bun run fuzz [--schemas=500] [--inputs=80] [--depth=3] [--seed=12345] [--zod-only|--valibot-only|--effect-only|--typia-only]
  */
 
 import { runEffectFuzzCampaign } from "./effect.ts";
 import { runFuzzCampaign, type FuzzFailure } from "./lib.ts";
+import { runTypiaFuzzCampaign } from "./typia.ts";
 import { runValibotFuzzCampaign } from "./valibot.ts";
 
 function readNumArg(prefix: string, fallback: number): number {
@@ -23,7 +24,8 @@ const seed = readNumArg("--seed=", Date.now() % 1_000_000);
 const zodOnly = process.argv.includes("--zod-only");
 const valibotOnly = process.argv.includes("--valibot-only");
 const effectOnly = process.argv.includes("--effect-only");
-const runAll = !zodOnly && !valibotOnly && !effectOnly;
+const typiaOnly = process.argv.includes("--typia-only");
+const runAll = !zodOnly && !valibotOnly && !effectOnly && !typiaOnly;
 
 function reportFailures(label: string, failures: ReadonlyArray<FuzzFailure>): void {
   console.error(`[turboschema fuzz] FAIL (${label}): ${failures.length} / ${schemaCount} schemas failed (seed=${seed}):`);
@@ -101,6 +103,28 @@ if (runAll || effectOnly) {
   } else {
     totalFailures += effectFailures.length;
     reportFailures("Effect v3", effectFailures);
+  }
+}
+
+if (runAll || typiaOnly) {
+  console.log(
+    `[turboschema fuzz] running ${schemaCount} random @turboschema/typia TS types (depth<=${maxDepth}) x ${inputsPerSchema} sampled + adversarial inputs (seed=${seed})...`,
+  );
+  const t0 = performance.now();
+  const typiaFailures = await runTypiaFuzzCampaign({
+    schemaCount,
+    inputsPerSchema,
+    maxDepth,
+    seed,
+  });
+  const elapsedMs = (performance.now() - t0).toFixed(0);
+  if (typiaFailures.length === 0) {
+    console.log(
+      `[turboschema fuzz] PASS (@turboschema/typia): ${schemaCount} TS types verified with 0 failures in ${elapsedMs}ms (seed=${seed}).`,
+    );
+  } else {
+    totalFailures += typiaFailures.length;
+    reportFailures("@turboschema/typia", typiaFailures);
   }
 }
 

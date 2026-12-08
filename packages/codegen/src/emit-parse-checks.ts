@@ -142,6 +142,18 @@ export function emitStringChecks(
         hooks.useRuntime("_checkIban");
         lines.push(`  if (!_checkIban(v)) return _fail("invalid iban");`);
         break;
+      case "typia_date_time":
+        hooks.useRuntime("_checkTypiaDateTime");
+        lines.push(`  if (!_checkTypiaDateTime(v)) return _fail("invalid date-time");`);
+        break;
+      case "typia_time":
+        hooks.useRuntime("_checkTypiaTime");
+        lines.push(`  if (!_checkTypiaTime(v)) return _fail("invalid time");`);
+        break;
+      case "typia_regex":
+        hooks.useRuntime("_checkTypiaRegex");
+        lines.push(`  if (!_checkTypiaRegex(v)) return _fail("invalid regex");`);
+        break;
       case "string_pred":
         lines.push(emitStringPredLine(hooks, c.pred, "v", "  "));
         break;
@@ -211,7 +223,12 @@ export function emitNumberChecks(
         break;
       }
       case "multiple_of":
-        if (c.exact) {
+        if (c.decimal) {
+          hooks.useRuntime("_isDecimalMultipleOf");
+          lines.push(
+            `  if (!_isDecimalMultipleOf(v, ${jsPrimitive(c.value)})) return _fail("expected multiple of ${c.value}");`,
+          );
+        } else if (c.exact) {
           lines.push(`  if (v % ${jsPrimitive(c.value)} !== 0) return _fail("expected multiple of ${c.value}");`);
         } else if (c.decimalFixed) {
           hooks.useRuntime("_effectRemainder");
