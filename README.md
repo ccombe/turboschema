@@ -6,20 +6,19 @@ A drop-in, bundle-time optimizing parser for Zod, Valibot, ArkType, Effect Schem
 - Zero library in production — strips `zod`, `valibot`, `arktype`, `effect`, `yup`, and `typia` from your bundle with zero `eval` or `new Function` (safe for Cloudflare Workers / `workerd` CSP).
 - Rich errors in dev/test, fail-fast errors in prod — keep native library diagnostics locally; ship minimal `{ path, message }` errors in production.
 
-| Metric (12-schema Worker + DO app) | Zod v4 | Valibot 1.6 | ArkType v3 | Effect v3 | Yup v1.7 |
+| Metric (12-schema Worker + DO app, `balanced`) | Zod v4 | Valibot 1.6 | ArkType v3 | Effect v3 | Yup v1.7 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Minified bundle | 13× smaller<br>(451.8 → 36.1&nbsp;KB) | 2.4× larger<br>(14.9 → 35.2&nbsp;KB) | 11× smaller<br>(368.3 → 33.6&nbsp;KB) | 5.0× smaller<br>(182.6 → 36.5&nbsp;KB) | 1.2× smaller<br>(50.4 → 41.5&nbsp;KB) |
-| Gzipped bundle | 13× smaller<br>(94.4 → 7.26&nbsp;KB) | 1.4× larger<br>(4.96 → 6.85&nbsp;KB) | 19× smaller<br>(123.5 → 6.39&nbsp;KB) | 8.4× smaller<br>(58.5 → 7.00&nbsp;KB) | 2.2× smaller<br>(16.0 → 7.25&nbsp;KB) |
+| Gzipped bundle | 13× smaller<br>(94.4 → 7.19&nbsp;KB) | 1.4× larger<sup>*</sup><br>(4.96 → 6.81&nbsp;KB) | 20× smaller<br>(123.5 → 6.12&nbsp;KB) | 8.7× smaller<br>(58.5 → 6.71&nbsp;KB) | 2.4× smaller<br>(16.0 → 6.76&nbsp;KB) |
+| Minified bundle | 14× smaller<br>(451.8 → 31.3&nbsp;KB) | 2.1× larger<sup>*</sup><br>(14.9 → 30.6&nbsp;KB) | 13× smaller<br>(368.3 → 28.6&nbsp;KB) | 5.7× smaller<br>(182.6 → 31.9&nbsp;KB) | 1.5× smaller<br>(50.4 → 33.7&nbsp;KB) |
 | Uses `eval` / `new Function` | no → no | no → no | yes<sup>†</sup> → no | yes → no | no → no |
-| Cold V8 heap Δ | 21× less<br>(2,303 → 107.5&nbsp;KB) | 2.4× less<br>(254.5 → 105.6&nbsp;KB) | 13× less<br>(1,444 → 114.6&nbsp;KB) | 19× less<br>(2,068 → 109.6&nbsp;KB) | 3.4× less<br>(480 → 140.3&nbsp;KB) |
-| OS RSS Δ / isolate | 51× less<br>(7,259 → 142&nbsp;KB) | 2.5× less<br>(374 → 149&nbsp;KB) | 17× less<br>(5,685 → 343&nbsp;KB) | 39× less<br>(5,880 → 151&nbsp;KB) | 16× less<br>(3,002 → 193&nbsp;KB) |
-| Cold boot Δ / isolate | 28× faster<br>(21.2 → 0.77&nbsp;ms) | 1.8× faster<br>(1.30 → 0.71&nbsp;ms) | 23× faster<br>(19.9 → 0.88&nbsp;ms) | 75× faster<br>(27.6 → 0.37&nbsp;ms) | 10× faster<br>(7.66 → 0.76&nbsp;ms) |
-| `JSON.parse` + validate (16 mixed valid) | 2.8× faster<br>(2,227 → 798&nbsp;ns) | 2.1× faster<br>(1,468 → 688&nbsp;ns) | 2.0× faster<br>(1,578 → 786&nbsp;ns) | 5.8× faster<br>(5,055 → 870&nbsp;ns) | 12× faster<br>(10,981 → 922&nbsp;ns) |
-| Validate only (16 mixed valid) | 9.1× faster<br>(1,699 → 186&nbsp;ns) | 5.4× faster<br>(926 → 172&nbsp;ns) | 4.7× faster<br>(977 → 210&nbsp;ns) | 20× faster<br>(4,108 → 211&nbsp;ns) | 44× faster<br>(9,480 → 216&nbsp;ns) |
-| `JSON.parse` + reject (16 mixed invalid) | 5.1× faster<br>(3,137 → 613&nbsp;ns) | 2.5× faster<br>(1,457 → 591&nbsp;ns) | 1.7× faster<br>(1,110 → 641&nbsp;ns) | 2.1× faster<br>(9,225 → 4,379&nbsp;ns) | 27× faster<br>(22,633 → 827&nbsp;ns) |
-| Validate reject (16 mixed invalid) | 11× faster<br>(2,625 → 241&nbsp;ns) | 8.2× faster<br>(977 → 120&nbsp;ns) | 4.0× faster<br>(579 → 145&nbsp;ns) | 2.2× faster<br>(7,905 → 3,574&nbsp;ns) | 116× faster<br>(18,243 → 157&nbsp;ns) |
+| Cold V8 heap Δ | 22× less<br>(2,303 → 107.1&nbsp;KB) | 2.4× less<br>(254.5 → 105.8&nbsp;KB) | 13× less<br>(1,444 → 111.9&nbsp;KB) | 20× less<br>(2,069 → 106.0&nbsp;KB) | 3.6× less<br>(480 → 134.1&nbsp;KB) |
+| OS RSS Δ / isolate | 30× less<br>(7,281 → 239&nbsp;KB) | 1.6× less<br>(367 → 226&nbsp;KB) | 25× less<br>(5,672 → 226&nbsp;KB) | 28× less<br>(6,024 → 215&nbsp;KB) | 11× less<br>(2,825 → 267&nbsp;KB) |
+| Cold boot Δ / isolate | 29× faster<br>(16.2 → 0.56&nbsp;ms) | 1.7× faster<br>(1.03 → 0.60&nbsp;ms) | 27× faster<br>(15.4 → 0.57&nbsp;ms) | 26× faster<br>(23.1 → 0.88&nbsp;ms) | 8.4× faster<br>(6.43 → 0.77&nbsp;ms) |
+| `JSON.parse` + validate (16 mixed valid) | 3.1× faster<br>(1,930 → 628&nbsp;ns) | 2.2× faster<br>(1,244 → 576&nbsp;ns) | 2.2× faster<br>(1,413 → 650&nbsp;ns) | 5.6× faster<br>(3,880 → 691&nbsp;ns) | 11× faster<br>(8,310 → 728&nbsp;ns) |
+| Validate only (16 mixed valid) | 9.3× faster<br>(1,348 → 145&nbsp;ns) | 5.5× faster<br>(716 → 130&nbsp;ns) | 6.2× faster<br>(770 → 124&nbsp;ns) | 20× faster<br>(3,307 → 162&nbsp;ns) | 44× faster<br>(7,514 → 171&nbsp;ns) |
+| Validate reject (16 mixed invalid) | 14× faster<br>(2,312 → 166&nbsp;ns) | 8.5× faster<br>(750 → 88&nbsp;ns) | 3.8× faster<br>(399 → 105&nbsp;ns) | 2.2× faster<br>(6,301 → 2,849&nbsp;ns) | 126× faster<br>(14,796 → 118&nbsp;ns) |
 
-<sub>Exact same 12-schema Worker + Durable Object TypeScript source before → after adding <code>turboschemaEsbuild()</code> in zero-code-change auto mode, measured in native Cloudflare <code>workerd</code> V8 across 16 mixed valid &amp; 16 mixed invalid payloads (<code>bun run bench:workerd</code>, raw provenance in <code>bench/results/workerd.json</code>). Heap deltas via V8 CDP <code>Runtime.getHeapUsage</code> vs empty Worker; OS RSS &amp; cold boot via 16-isolate median. Also compiles plain TypeScript types via Typia with zero <code>ts-patch</code> on the same 12 schemas (6.42&nbsp;KB gz, +103.8&nbsp;KB cold heap, +134&nbsp;KB RSS, 854&nbsp;ns JSON+validate / 196&nbsp;ns validate, zero <code>eval</code>). † ArkType's JIT uses <code>new Function()</code> and falls back to interpreted mode under <code>workerd</code> CSP; <code>turboschema</code> compiles it AOT with zero <code>eval</code>.</sub>
+<sub>Exact same 12-schema Worker + Durable Object TypeScript source before → after adding <code>turboschemaEsbuild()</code> in zero-code-change auto mode, measured in native Cloudflare <code>workerd</code> V8 across 16 mixed valid &amp; 16 mixed invalid payloads (<code>bun run bench:workerd</code>, raw provenance in <code>bench/results/workerd.json</code>; interactive Library × Optimize breakdown at <a href="https://turboschema.leostera.dev">turboschema.leostera.dev</a>). * With <code>optimize: "size"</code>, Valibot drops below native on both minified (14.9 → 14.4&nbsp;KB) and gzipped (4.96 → 4.78&nbsp;KB) size while still validating 2.3× faster (307&nbsp;ns) and rejecting 4.1× faster (184&nbsp;ns); Zod drops to 4.97&nbsp;KB gz / 15.2&nbsp;KB min. Also compiles plain TypeScript types via Typia with zero <code>ts-patch</code> on the same 12 schemas (6.31&nbsp;KB gz, 104&nbsp;KB cold heap, 153&nbsp;ns validate, zero <code>eval</code>). † ArkType's JIT uses <code>new Function()</code> and falls back to interpreted mode under <code>workerd</code> CSP; <code>turboschema</code> compiles it AOT with zero <code>eval</code>.</sub>
 
 ## 1-line setup
 
@@ -34,7 +33,11 @@ import { defineConfig } from "vite";
 import { turboschema } from "@turboschema/vite";
 
 export default defineConfig({
-  plugins: [turboschema()],
+  plugins: [
+    // optimize: "balanced" (default) | "size" (smallest bundle) | "speed" (max throughput)
+    // frontends: optionally restrict to specific libraries, e.g. ["valibot"]
+    turboschema(),
+  ],
 });
 ```
 
@@ -127,7 +130,7 @@ export const stringifyEvent = compileStringify(Event);
 ## Tradeoffs
 
 - Fail-fast errors in production — returns the first failing path and reason (`{ path, message }`) instead of collecting every issue. Dev and tests keep full native errors.
-- Closures fall back safely — schemas with `.refine()`, non-identity `.transform()`, `z.custom()`, `v.check()`, `.narrow()`, `Schema.filter()`, `.test()`, or dynamic defaults fall back to the native library in auto mode (or fail the build with `onUnsupported: "error"`). Identity branding transforms `(v) => v` and `.brand()` compile cleanly.
+- Pure JS closures compile AOT; capturing closures fall back safely — closed pure predicates, transforms, and 0-arg dynamic defaults/fallbacks in Valibot (`v.custom`, `v.check`, `v.forward`, `v.transform`, `v.fallback`, `v.optional`/`v.nullish`/`v.nullable` defaults) and Zod (`.refine`, `z.custom`, 1-arg `.transform`, 0-arg `.catch`) plus allowlisted native builtins compile ahead-of-time. Closures capturing external module state, function-valued error callbacks, `superRefine`/`rawCheck`, or multi-arg context callbacks fall back cleanly to the native library in auto mode (or fail the build with `onUnsupported: "error"`).
 - Static schemas only — schemas must be statically evaluable at build time.
 - No runtime reflection — run OpenAPI / JSON Schema generation against the original schema at build time.
 
