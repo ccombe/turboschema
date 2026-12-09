@@ -1,6 +1,6 @@
 {
   "name": "@turboschema/typia",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Typia-compatible TypeScript-type frontend for turboschema — zero ts-patch AOT validation & fast JSON stringify",
   "type": "module",
   "license": "MIT",
