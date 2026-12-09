@@ -145,7 +145,8 @@ async function emitDeclarations(): Promise<void> {
   await writeFile(tmpTsconfig, JSON.stringify(config, null, 2) + "\n", "utf8");
 
   try {
-    const proc = Bun.spawnSync(["bunx", "tsc", "-p", tmpTsconfig], {
+    const localTsc = join(REPO_ROOT, "node_modules/.bin/tsc");
+    const proc = Bun.spawnSync([localTsc, "-p", tmpTsconfig], {
       cwd: REPO_ROOT,
       stdout: "pipe",
       stderr: "pipe",
