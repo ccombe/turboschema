@@ -1,6 +1,6 @@
 {
   "name": "@turboschema/vite",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Drop-in Vite plugin for turboschema — AOT optimizing compiler for Zod, Valibot, ArkType, Effect, Yup & Typia",
   "type": "module",
   "license": "MIT",

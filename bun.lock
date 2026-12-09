@@ -35,7 +35,7 @@
     },
     "packages/turboschema-arktype": {
       "name": "@turboschema/arktype",
-      "version": "0.1.1",
+      "version": "0.2.0",
       "dependencies": {
         "@turboschema/codegen": "workspace:*",
         "@turboschema/ir": "workspace:*",
@@ -50,21 +50,21 @@
     },
     "packages/turboschema-bun": {
       "name": "@turboschema/bun",
-      "version": "0.1.1",
+      "version": "0.2.0",
       "dependencies": {
         "@turboschema/transform": "workspace:*",
       },
     },
     "packages/turboschema-codegen": {
       "name": "@turboschema/codegen",
-      "version": "0.1.1",
+      "version": "0.2.0",
       "dependencies": {
         "@turboschema/ir": "workspace:*",
       },
     },
     "packages/turboschema-effect": {
       "name": "@turboschema/effect",
-      "version": "0.1.1",
+      "version": "0.2.0",
       "dependencies": {
         "@turboschema/codegen": "workspace:*",
         "@turboschema/ir": "workspace:*",
@@ -79,7 +79,7 @@
     },
     "packages/turboschema-esbuild": {
       "name": "@turboschema/esbuild",
-      "version": "0.1.1",
+      "version": "0.2.0",
       "dependencies": {
         "@turboschema/transform": "workspace:*",
       },
@@ -89,22 +89,22 @@
     },
     "packages/turboschema-ir": {
       "name": "@turboschema/ir",
-      "version": "0.1.1",
+      "version": "0.2.0",
     },
     "packages/turboschema-rollup": {
       "name": "@turboschema/rollup",
-      "version": "0.1.1",
+      "version": "0.2.0",
       "dependencies": {
         "@turboschema/transform": "workspace:*",
       },
     },
     "packages/turboschema-runtime": {
       "name": "@turboschema/runtime",
-      "version": "0.1.1",
+      "version": "0.2.0",
     },
     "packages/turboschema-transform": {
       "name": "@turboschema/transform",
-      "version": "0.1.1",
+      "version": "0.2.0",
       "dependencies": {
         "@turboschema/arktype": "workspace:*",
         "@turboschema/codegen": "workspace:*",
@@ -121,7 +121,7 @@
     },
     "packages/turboschema-typia": {
       "name": "@turboschema/typia",
-      "version": "0.1.1",
+      "version": "0.2.0",
       "dependencies": {
         "@turboschema/codegen": "workspace:*",
         "@turboschema/ir": "workspace:*",
@@ -136,7 +136,7 @@
     },
     "packages/turboschema-valibot": {
       "name": "@turboschema/valibot",
-      "version": "0.1.1",
+      "version": "0.2.0",
       "dependencies": {
         "@turboschema/codegen": "workspace:*",
         "@turboschema/ir": "workspace:*",
@@ -151,7 +151,7 @@
     },
     "packages/turboschema-vite": {
       "name": "@turboschema/vite",
-      "version": "0.1.1",
+      "version": "0.2.0",
       "dependencies": {
         "@turboschema/transform": "workspace:*",
       },
@@ -161,7 +161,7 @@
     },
     "packages/turboschema-yup": {
       "name": "@turboschema/yup",
-      "version": "0.1.1",
+      "version": "0.2.0",
       "dependencies": {
         "@turboschema/codegen": "workspace:*",
         "@turboschema/ir": "workspace:*",
@@ -176,7 +176,7 @@
     },
     "packages/turboschema-zod": {
       "name": "@turboschema/zod",
-      "version": "0.1.1",
+      "version": "0.2.0",
       "dependencies": {
         "@turboschema/codegen": "workspace:*",
         "@turboschema/ir": "workspace:*",

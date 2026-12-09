@@ -1,6 +1,6 @@
 {
   "name": "@turboschema/codegen",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Optimizing zero-eval JS parser & JSON stringifier emitter for @turboschema/ir",
   "type": "module",
   "license": "MIT",

@@ -1,6 +1,6 @@
 {
   "name": "@turboschema/transform",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Pluggable TypeScript AST macro transform and build-time schema evaluator for turboschema",
   "type": "module",
   "license": "MIT",
