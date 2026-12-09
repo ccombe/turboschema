@@ -3,17 +3,31 @@
   "version": "0.1.0",
   "description": "CLI bundler (`turboschema build`) powered by esbuild + @turboschema/esbuild",
   "type": "module",
+  "license": "MIT",
+  "homepage": "https://turboschema.leostera.dev",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/leostera/turboschema.git",
+    "directory": "packages/turboschema-cli"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
   "bin": {
-    "turboschema": "./src/bin.ts"
+    "turboschema": "./dist/bin.js"
   },
   "exports": {
-    ".": "./src/index.ts"
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
   },
   "dependencies": {
-    "@turboschema/esbuild": "workspace:*"
-  },
-  "peerDependencies": {
-    "esbuild": ">=0.20.0"
-  },
-  "license": "MIT"
+    "@turboschema/esbuild": "workspace:*",
+    "esbuild": "^0.27.0"
+  }
 }

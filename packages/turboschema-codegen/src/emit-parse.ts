@@ -17,7 +17,7 @@ import type {
   PrimitiveLiteral,
   RegexSpec,
 } from "@turboschema/ir";
-import { emitIdentityPreservingObjectBody } from "./emit-parse-ark-object.ts";
+import { emitIdentityPreservingObjectBody } from "./emit-parse-ark-object.js";
 import {
   emitBigIntChecks,
   emitDateChecks,
@@ -27,7 +27,7 @@ import {
   emitStringChecks,
   emitStringPredLine,
   type CheckEmitHooks,
-} from "./emit-parse-checks.ts";
+} from "./emit-parse-checks.js";
 import {
   canRejectKeys,
   emitYupObjectBody,
@@ -40,8 +40,8 @@ import {
   jsRegexLiteral,
   jsString,
   mayAcceptUndefined,
-} from "./emit-parse-helpers.ts";
-import { emitStandardObjectBody } from "./emit-parse-object.ts";
+} from "./emit-parse-helpers.js";
+import { emitStandardObjectBody } from "./emit-parse-object.js";
 import {
   computeLtoHashTable,
   resolveCodegenOptimize,
@@ -49,7 +49,7 @@ import {
   type InlineLevel,
   type LtoHashTable,
   type SharedVirtualModule,
-} from "./lto.ts";
+} from "./lto.js";
 
 export type ParserResultStyle = "turboschema" | "zod" | "valibot" | "arktype" | "effect" | "typia";
 

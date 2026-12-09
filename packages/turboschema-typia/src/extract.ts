@@ -1342,12 +1342,15 @@ export function createTypiaProgram(
       if (alias && spec in alias) {
         const mapped = alias[spec];
         if (mapped && existsSync(mapped)) {
+          const siblingDts = mapped.endsWith(".js") ? `${mapped.slice(0, -3)}.d.ts` : undefined;
+          const resolvedTarget =
+            siblingDts && existsSync(siblingDts) ? siblingDts : mapped;
           return {
             resolvedModule: {
-              resolvedFileName: resolve(mapped),
-              extension: mapped.endsWith(".d.ts")
+              resolvedFileName: resolve(resolvedTarget),
+              extension: resolvedTarget.endsWith(".d.ts")
                 ? ts.Extension.Dts
-                : mapped.endsWith(".tsx")
+                : resolvedTarget.endsWith(".tsx")
                   ? ts.Extension.Tsx
                   : ts.Extension.Ts,
               isExternalLibraryImport: false,

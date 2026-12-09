@@ -3,16 +3,58 @@
   "version": "0.1.0",
   "description": "Pluggable TypeScript AST macro transform and build-time schema evaluator for turboschema",
   "type": "module",
+  "license": "MIT",
+  "homepage": "https://turboschema.leostera.dev",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/leostera/turboschema.git",
+    "directory": "packages/turboschema-transform"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
   "exports": {
-    ".": "./src/index.ts"
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
   },
   "dependencies": {
     "@turboschema/ir": "workspace:*",
-    "@turboschema/codegen": "workspace:*"
+    "@turboschema/codegen": "workspace:*",
+    "esbuild": "^0.27.0",
+    "typescript": "^5.0.0"
   },
   "peerDependencies": {
-    "esbuild": ">=0.20.0",
-    "typescript": ">=5.0.0"
+    "@turboschema/zod": "^0.1.0",
+    "@turboschema/valibot": "^0.1.0",
+    "@turboschema/arktype": "^0.1.0",
+    "@turboschema/effect": "^0.1.0",
+    "@turboschema/yup": "^0.1.0",
+    "@turboschema/typia": "^0.1.0"
   },
-  "license": "MIT"
+  "peerDependenciesMeta": {
+    "@turboschema/zod": {
+      "optional": true
+    },
+    "@turboschema/valibot": {
+      "optional": true
+    },
+    "@turboschema/arktype": {
+      "optional": true
+    },
+    "@turboschema/effect": {
+      "optional": true
+    },
+    "@turboschema/yup": {
+      "optional": true
+    },
+    "@turboschema/typia": {
+      "optional": true
+    }
+  }
 }

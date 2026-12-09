@@ -37,9 +37,9 @@ import { transformSource } from "@turboschema/transform";
 import { turboschema } from "@turboschema/vite";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
-const RUNTIME_ENTRY = resolve(REPO_ROOT, "packages/turboschema-runtime/src/index.ts");
+const RUNTIME_ENTRY = resolve(REPO_ROOT, "packages/turboschema-runtime/dist/index.js");
 const RUNTIME_URL = pathToFileURL(RUNTIME_ENTRY).href;
-const ARKTYPE_OPT_ENTRY = resolve(REPO_ROOT, "packages/turboschema-arktype/src/index.ts");
+const ARKTYPE_OPT_ENTRY = resolve(REPO_ROOT, "packages/turboschema-arktype/dist/index.js");
 
 let seq = 0;
 

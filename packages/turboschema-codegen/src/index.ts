@@ -12,8 +12,8 @@ import {
   type EmitParseOptions,
   type EmitParserResult,
   type ParserResultStyle,
-} from "./emit-parse.ts";
-import { emitStringifierModule, type EmitStringifyOptions } from "./emit-stringify.ts";
+} from "./emit-parse.js";
+import { emitStringifierModule, type EmitStringifyOptions } from "./emit-stringify.js";
 import {
   resolveCodegenOptimize,
   type CodegenOptimizeOptions,
@@ -21,7 +21,7 @@ import {
   type OptimizePreset,
   type ResolvedCodegenOptimize,
   type SharedVirtualModule,
-} from "./lto.ts";
+} from "./lto.js";
 
 export {
   emitParserModule,

@@ -1,0 +1,53 @@
+{
+  "files": [],
+  "references": [
+    {
+      "path": "./packages/turboschema-ir"
+    },
+    {
+      "path": "./packages/turboschema-runtime"
+    },
+    {
+      "path": "./packages/turboschema-codegen"
+    },
+    {
+      "path": "./packages/turboschema-zod"
+    },
+    {
+      "path": "./packages/turboschema-valibot"
+    },
+    {
+      "path": "./packages/turboschema-arktype"
+    },
+    {
+      "path": "./packages/turboschema-effect"
+    },
+    {
+      "path": "./packages/turboschema-yup"
+    },
+    {
+      "path": "./packages/turboschema-typia"
+    },
+    {
+      "path": "./packages/turboschema-transform"
+    },
+    {
+      "path": "./packages/turboschema-vite"
+    },
+    {
+      "path": "./packages/turboschema-esbuild"
+    },
+    {
+      "path": "./packages/turboschema-rollup"
+    },
+    {
+      "path": "./packages/turboschema-bun"
+    },
+    {
+      "path": "./packages/turboschema-cli"
+    },
+    {
+      "path": "./packages/turboschema"
+    }
+  ]
+}

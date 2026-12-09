@@ -12,8 +12,8 @@ import { turboschemaRollup as zodOptRollup } from "@turboschema/rollup";
 import { turboschema as zodOpt } from "@turboschema/vite";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
-const RUNTIME_ENTRY = resolve(REPO_ROOT, "packages/turboschema-runtime/src/index.ts");
-const PACKAGE_ENTRY = resolve(REPO_ROOT, "packages/turboschema-zod/src/index.ts");
+const RUNTIME_ENTRY = resolve(REPO_ROOT, "packages/turboschema-runtime/dist/index.js");
+const PACKAGE_ENTRY = resolve(REPO_ROOT, "packages/turboschema-zod/dist/index.js");
 
 async function createDoFixture(): Promise<{ dir: string; entry: string }> {
   const dir = await mkdtemp(join(tmpdir(), "zod-opt-fixture-"));

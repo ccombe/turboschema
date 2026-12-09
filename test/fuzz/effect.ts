@@ -41,7 +41,7 @@ import {
 export { runEffectBundledAutoFuzz, type EffectBundleAutoFailure } from "./effect-auto.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "../..");
-const RUNTIME_ENTRY = resolve(REPO_ROOT, "packages/turboschema-runtime/src/index.ts");
+const RUNTIME_ENTRY = resolve(REPO_ROOT, "packages/turboschema-runtime/dist/index.js");
 const RUNTIME_URL = pathToFileURL(RUNTIME_ENTRY).href;
 const EMPTY_ARRAY: unknown[] = [];
 

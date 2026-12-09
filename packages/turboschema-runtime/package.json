@@ -1,11 +1,27 @@
 {
   "name": "@turboschema/runtime",
   "version": "0.1.0",
-  "description": "Zero-dependency, tree-shakeable ~400 B production runtime for turboschema compiled validators",
+  "description": "Zero-dependency, tree-shakeable production runtime for turboschema compiled validators",
   "type": "module",
+  "license": "MIT",
   "sideEffects": false,
-  "exports": {
-    ".": "./src/index.ts"
+  "homepage": "https://turboschema.leostera.dev",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/leostera/turboschema.git",
+    "directory": "packages/turboschema-runtime"
   },
-  "license": "MIT"
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  }
 }

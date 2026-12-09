@@ -27,9 +27,9 @@ import { compile, compileJson, compileStringify, TurboSchemaError } from "@turbo
 import { compileValibotToCode } from "@turboschema/valibot/extractor";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
-const RUNTIME_ENTRY = resolve(REPO_ROOT, "packages/turboschema-runtime/src/index.ts");
+const RUNTIME_ENTRY = resolve(REPO_ROOT, "packages/turboschema-runtime/dist/index.js");
 const RUNTIME_URL = pathToFileURL(RUNTIME_ENTRY).href;
-const VALIBOT_OPT_ENTRY = resolve(REPO_ROOT, "packages/turboschema-valibot/src/index.ts");
+const VALIBOT_OPT_ENTRY = resolve(REPO_ROOT, "packages/turboschema-valibot/dist/index.js");
 
 let seq = 0;
 

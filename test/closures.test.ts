@@ -13,12 +13,12 @@ import { turboschemaEsbuild } from "@turboschema/esbuild";
 import { compileValibotToCode } from "@turboschema/valibot/extractor";
 import { compileZodToCode } from "@turboschema/zod/extractor";
 
-const RUNTIME_ENTRY = resolve(import.meta.dir, "../packages/turboschema-runtime/src/index.ts");
+const RUNTIME_ENTRY = resolve(import.meta.dir, "../packages/turboschema-runtime/dist/index.js");
 const VALIBOT_RUNTIME = pathToFileURL(
-  resolve(import.meta.dir, "../packages/turboschema-valibot/src/runtime.ts"),
+  resolve(import.meta.dir, "../packages/turboschema-valibot/dist/runtime.js"),
 ).href;
 const ZOD_RUNTIME = pathToFileURL(
-  resolve(import.meta.dir, "../packages/turboschema-zod/src/runtime.ts"),
+  resolve(import.meta.dir, "../packages/turboschema-zod/dist/runtime.js"),
 ).href;
 
 let moduleSeq = 0;

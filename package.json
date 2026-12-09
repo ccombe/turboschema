@@ -6,7 +6,9 @@
     "packages/*"
   ],
   "scripts": {
-    "build": "bun scripts/build-dist.ts",
+    "build": "tsc -b tsconfig.build.json",
+    "clean": "tsc -b --clean tsconfig.build.json",
+    "publish:all": "bun scripts/publish-all.ts",
     "test": "bun test test/",
     "fuzz": "bun test/fuzz/cli.ts",
     "check": "tsc --noEmit",
@@ -15,6 +17,22 @@
     "bench:workerd": "bun bench/workerd.ts"
   },
   "devDependencies": {
+    "@turboschema/arktype": "workspace:*",
+    "@turboschema/bun": "workspace:*",
+    "@turboschema/cli": "workspace:*",
+    "@turboschema/codegen": "workspace:*",
+    "@turboschema/effect": "workspace:*",
+    "@turboschema/esbuild": "workspace:*",
+    "@turboschema/ir": "workspace:*",
+    "@turboschema/rollup": "workspace:*",
+    "@turboschema/runtime": "workspace:*",
+    "@turboschema/transform": "workspace:*",
+    "@turboschema/typia": "workspace:*",
+    "@turboschema/valibot": "workspace:*",
+    "@turboschema/vite": "workspace:*",
+    "@turboschema/yup": "workspace:*",
+    "@turboschema/zod": "workspace:*",
+    "turboschema": "workspace:*",
     "@types/bun": "^1.3.11",
     "arktype": "^3.0.5",
     "effect": "^3",

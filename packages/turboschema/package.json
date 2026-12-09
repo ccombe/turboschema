@@ -11,6 +11,9 @@
     "url": "https://github.com/leostera/turboschema.git",
     "directory": "packages/turboschema"
   },
+  "publishConfig": {
+    "access": "public"
+  },
   "keywords": [
     "turboschema",
     "zod",
@@ -82,12 +85,22 @@
       "default": "./dist/typia.js"
     }
   },
-  "scripts": {
-    "prepublishOnly": "bun ../../scripts/build-dist.ts"
-  },
   "dependencies": {
-    "esbuild": "^0.27.0",
-    "typescript": "^5.0.0"
+    "@turboschema/arktype": "workspace:*",
+    "@turboschema/bun": "workspace:*",
+    "@turboschema/cli": "workspace:*",
+    "@turboschema/codegen": "workspace:*",
+    "@turboschema/effect": "workspace:*",
+    "@turboschema/esbuild": "workspace:*",
+    "@turboschema/ir": "workspace:*",
+    "@turboschema/rollup": "workspace:*",
+    "@turboschema/runtime": "workspace:*",
+    "@turboschema/transform": "workspace:*",
+    "@turboschema/typia": "workspace:*",
+    "@turboschema/valibot": "workspace:*",
+    "@turboschema/vite": "workspace:*",
+    "@turboschema/yup": "workspace:*",
+    "@turboschema/zod": "workspace:*"
   },
   "peerDependencies": {
     "arktype": "^2.0.0 || ^3.0.0",
@@ -99,12 +112,26 @@
     "zod": "^4.0.0"
   },
   "peerDependenciesMeta": {
-    "arktype": { "optional": true },
-    "effect": { "optional": true },
-    "typia": { "optional": true },
-    "valibot": { "optional": true },
-    "vite": { "optional": true },
-    "yup": { "optional": true },
-    "zod": { "optional": true }
+    "arktype": {
+      "optional": true
+    },
+    "effect": {
+      "optional": true
+    },
+    "typia": {
+      "optional": true
+    },
+    "valibot": {
+      "optional": true
+    },
+    "vite": {
+      "optional": true
+    },
+    "yup": {
+      "optional": true
+    },
+    "zod": {
+      "optional": true
+    }
   }
 }

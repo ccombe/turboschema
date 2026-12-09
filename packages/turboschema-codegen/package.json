@@ -3,11 +3,28 @@
   "version": "0.1.0",
   "description": "Optimizing zero-eval JS parser & JSON stringifier emitter for @turboschema/ir",
   "type": "module",
+  "license": "MIT",
+  "sideEffects": false,
+  "homepage": "https://turboschema.leostera.dev",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/leostera/turboschema.git",
+    "directory": "packages/turboschema-codegen"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
   "exports": {
-    ".": "./src/index.ts"
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
   },
   "dependencies": {
     "@turboschema/ir": "workspace:*"
-  },
-  "license": "MIT"
+  }
 }

@@ -11,7 +11,7 @@ import {
   jsPropAssign,
   jsString,
   mayAcceptUndefined,
-} from "./emit-parse-helpers.ts";
+} from "./emit-parse-helpers.js";
 
 export interface StandardObjectEmitHost {
   readonly ir: CompiledIR;

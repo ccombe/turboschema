@@ -26,8 +26,8 @@ import { valibotFrontend } from "@turboschema/valibot/extractor";
 import { buildCompiledParser } from "./helpers.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
-const RUNTIME_URL = pathToFileURL(resolve(REPO_ROOT, "packages/turboschema-runtime/src/index.ts")).href;
-const RUNTIME_ENTRY = resolve(REPO_ROOT, "packages/turboschema-runtime/src/index.ts");
+const RUNTIME_URL = pathToFileURL(resolve(REPO_ROOT, "packages/turboschema-runtime/dist/index.js")).href;
+const RUNTIME_ENTRY = resolve(REPO_ROOT, "packages/turboschema-runtime/dist/index.js");
 const NODE_MODULES = resolve(REPO_ROOT, "node_modules");
 
 let vSeq = 0;

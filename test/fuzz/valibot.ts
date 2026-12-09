@@ -30,7 +30,7 @@ import {
   type FuzzFailure,
 } from "./lib.ts";
 
-const RUNTIME_URL = pathToFileURL(resolve(import.meta.dir, "../../packages/turboschema-runtime/src/index.ts")).href;
+const RUNTIME_URL = pathToFileURL(resolve(import.meta.dir, "../../packages/turboschema-runtime/dist/index.js")).href;
 let valibotSeq = 0;
 
 async function loadValibotModuleExport(code: string): Promise<unknown> {

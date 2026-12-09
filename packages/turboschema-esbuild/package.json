@@ -1,16 +1,32 @@
 {
   "name": "@turboschema/esbuild",
   "version": "0.1.0",
-  "description": "esbuild plugin for turboschema (zod-opt, valibot-opt) AOT schema compilation",
+  "description": "esbuild plugin for turboschema AOT schema compilation",
   "type": "module",
+  "license": "MIT",
+  "homepage": "https://turboschema.leostera.dev",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/leostera/turboschema.git",
+    "directory": "packages/turboschema-esbuild"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
   "exports": {
-    ".": "./src/index.ts"
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
   },
   "dependencies": {
     "@turboschema/transform": "workspace:*"
   },
   "peerDependencies": {
     "esbuild": ">=0.20.0"
-  },
-  "license": "MIT"
+  }
 }

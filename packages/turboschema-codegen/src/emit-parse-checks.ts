@@ -7,7 +7,7 @@ import type {
   SizeCheckIR,
   StringCheckIR,
 } from "@turboschema/ir";
-import { jsPrimitive, jsString } from "./emit-parse-helpers.ts";
+import { jsPrimitive, jsString } from "./emit-parse-helpers.js";
 
 export interface CheckEmitHooks {
   useRuntime(name: string): void;

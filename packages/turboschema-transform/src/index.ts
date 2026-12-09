@@ -36,7 +36,7 @@ import {
 
 export type { CodegenOptimizeOptions, InlineLevel, OptimizePreset };
 import { TurboSchemaCompileError, type ClosureAnalyzer, type CompiledIR } from "@turboschema/ir";
-import { analyzeClosure } from "./closure-analyzer.ts";
+import { analyzeClosure } from "./closure-analyzer.js";
 
 export { analyzeClosure };
 import {
@@ -50,7 +50,7 @@ import {
   isPureSchemaExpr,
   pickLocalVarPrefix,
   type TextEdit,
-} from "./ast-helpers.ts";
+} from "./ast-helpers.js";
 
 export interface ExtractOptions {
   readonly side?: "decode" | "type";

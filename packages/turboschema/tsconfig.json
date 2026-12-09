@@ -1,0 +1,57 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "./src",
+    "outDir": "./dist"
+  },
+  "include": [
+    "src/**/*.ts"
+  ],
+  "references": [
+    {
+      "path": "../turboschema-ir"
+    },
+    {
+      "path": "../turboschema-runtime"
+    },
+    {
+      "path": "../turboschema-codegen"
+    },
+    {
+      "path": "../turboschema-transform"
+    },
+    {
+      "path": "../turboschema-zod"
+    },
+    {
+      "path": "../turboschema-valibot"
+    },
+    {
+      "path": "../turboschema-arktype"
+    },
+    {
+      "path": "../turboschema-effect"
+    },
+    {
+      "path": "../turboschema-yup"
+    },
+    {
+      "path": "../turboschema-typia"
+    },
+    {
+      "path": "../turboschema-vite"
+    },
+    {
+      "path": "../turboschema-esbuild"
+    },
+    {
+      "path": "../turboschema-rollup"
+    },
+    {
+      "path": "../turboschema-bun"
+    },
+    {
+      "path": "../turboschema-cli"
+    }
+  ]
+}

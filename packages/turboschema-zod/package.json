@@ -3,11 +3,34 @@
   "version": "0.1.0",
   "description": "Zod v4 frontend for turboschema — dev/test Zod v4 wrapper + AOT extractor",
   "type": "module",
+  "license": "MIT",
   "sideEffects": false,
+  "homepage": "https://turboschema.leostera.dev",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/leostera/turboschema.git",
+    "directory": "packages/turboschema-zod"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
   "exports": {
-    ".": "./src/index.ts",
-    "./runtime": "./src/runtime.ts",
-    "./extractor": "./src/extract.ts"
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./runtime": {
+      "types": "./dist/runtime.d.ts",
+      "default": "./dist/runtime.js"
+    },
+    "./extractor": {
+      "types": "./dist/extract.d.ts",
+      "default": "./dist/extract.js"
+    }
   },
   "dependencies": {
     "@turboschema/ir": "workspace:*",
@@ -16,6 +39,5 @@
   },
   "peerDependencies": {
     "zod": "^4.0.0"
-  },
-  "license": "MIT"
+  }
 }

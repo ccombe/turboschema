@@ -1,13 +1,29 @@
 {
   "name": "@turboschema/rollup",
   "version": "0.1.0",
-  "description": "Rollup & Rolldown plugin for turboschema (zod-opt, valibot-opt) AOT schema compilation",
+  "description": "Rollup & Rolldown plugin for turboschema AOT schema compilation",
   "type": "module",
+  "license": "MIT",
+  "homepage": "https://turboschema.leostera.dev",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/leostera/turboschema.git",
+    "directory": "packages/turboschema-rollup"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
   "exports": {
-    ".": "./src/index.ts"
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
   },
   "dependencies": {
     "@turboschema/transform": "workspace:*"
-  },
-  "license": "MIT"
+  }
 }
