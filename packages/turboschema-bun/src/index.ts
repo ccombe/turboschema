@@ -67,5 +67,6 @@ export function turboschemaBun(options: TurboSchemaBunOptions = {}): BunPlugin {
   };
 }
 
+export const turboschema = turboschemaBun;
 export const zodOptBun = turboschemaBun;
 export default turboschemaBun;

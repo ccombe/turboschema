@@ -1,6 +1,6 @@
 {
   "name": "@turboschema/runtime",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Zero-dependency, tree-shakeable production runtime for turboschema compiled validators",
   "type": "module",
   "license": "MIT",

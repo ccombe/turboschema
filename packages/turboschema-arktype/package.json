@@ -1,6 +1,6 @@
 {
   "name": "@turboschema/arktype",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "ArkType frontend for turboschema — dev/test ArkType wrapper + AOT extractor",
   "type": "module",
   "license": "MIT",
@@ -39,5 +39,10 @@
   },
   "peerDependencies": {
     "arktype": "^2.0.0 || ^3.0.0"
+  },
+  "peerDependenciesMeta": {
+    "arktype": {
+      "optional": true
+    }
   }
 }

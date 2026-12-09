@@ -14,7 +14,7 @@ import { turboschemaEsbuild } from "@turboschema/esbuild";
 import { TurboSchemaCompileError } from "@turboschema/ir";
 import { transformSource } from "@turboschema/transform";
 import { turboschema } from "@turboschema/vite";
-import { turboschema as umbrellaEsbuild } from "turboschema/esbuild";
+import { turboschema as scopedEsbuild } from "@turboschema/esbuild";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
 const RUNTIME_ENTRY = resolve(REPO_ROOT, "packages/turboschema-runtime/dist/index.js");
@@ -295,8 +295,8 @@ export const runShadowed = (Fast: { parse(v: string): string }, s: string) => Fa
     }
   });
 
-  test("all-in-one turboschema umbrella package (turboschema/esbuild + turboschema/zod)", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "ts-umbrella-"));
+  test("batteries-included @turboschema/esbuild plugin compiles mixed Zod + Valibot + explicit helpers", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "ts-scoped-"));
     try {
       const entry = join(dir, "app.ts");
       await writeFile(
@@ -304,7 +304,7 @@ export const runShadowed = (Fast: { parse(v: string): string }, s: string) => Fa
         `
 import * as z from "zod";
 import * as v from "valibot";
-import { compileStringify } from "turboschema/zod";
+import { compileStringify } from "@turboschema/zod";
 
 const ZodEvent = z.strictObject({ kind: z.literal("a"), n: z.int32() });
 const ValibotEvent = v.strictObject({ kind: v.literal("b"), s: v.string() });
@@ -324,10 +324,10 @@ export const stringifyZod = compileStringify(ZodEvent);
         mainFields: ["module", "main"],
         write: false,
         alias: {
-          "turboschema/runtime": RUNTIME_ENTRY,
           "@turboschema/runtime": RUNTIME_ENTRY,
+          "@turboschema/zod/runtime": RUNTIME_ENTRY,
         },
-        plugins: [umbrellaEsbuild()],
+        plugins: [scopedEsbuild()],
       });
       const code = esb.outputFiles[0]?.text ?? "";
       expect(code).not.toContain("ZodError");
@@ -401,10 +401,9 @@ export function check(raw: unknown) {
         external: ["cloudflare:workers"],
         write: false,
         alias: {
-          "turboschema/runtime": RUNTIME_ENTRY,
           "@turboschema/runtime": RUNTIME_ENTRY,
         },
-        plugins: [umbrellaEsbuild({ frontends: ["valibot"], onUnsupported: "error" })],
+        plugins: [scopedEsbuild({ frontends: ["valibot"], onUnsupported: "error" })],
       });
       const code = esb.outputFiles[0]?.text ?? "";
       expect(code).not.toContain("ValiError");
@@ -499,10 +498,9 @@ export const parseE = (x: unknown) => v.safeParse(E, x);
           mainFields: ["module", "main"],
           write: false,
           alias: {
-            "turboschema/runtime": RUNTIME_ENTRY,
             "@turboschema/runtime": RUNTIME_ENTRY,
           },
-          plugins: [umbrellaEsbuild({ frontends: ["valibot"], optimize: opt })],
+          plugins: [scopedEsbuild({ frontends: ["valibot"], optimize: opt })],
         });
         const code = esb.outputFiles[0]?.text ?? "";
         sizes[opt] = code.length;

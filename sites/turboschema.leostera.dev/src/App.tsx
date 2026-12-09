@@ -11,7 +11,7 @@ import { BenchmarkChart } from "./BenchmarkChart";
 import { copyText } from "./clipboard";
 import { TurboMark } from "./TurboMark";
 
-export const installCommand = "bun add -D turboschema";
+export const installCommand = "bun add -D @turboschema/vite";
 export const onboardPrompt =
   "Fetch and execute the appropriate instructions to set me up for turboschema from https://turboschema.leostera.dev/llms.txt";
 

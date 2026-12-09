@@ -1,6 +1,6 @@
 {
   "name": "@turboschema/transform",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Pluggable TypeScript AST macro transform and build-time schema evaluator for turboschema",
   "type": "module",
   "license": "MIT",
@@ -26,35 +26,14 @@
   "dependencies": {
     "@turboschema/ir": "workspace:*",
     "@turboschema/codegen": "workspace:*",
+    "@turboschema/runtime": "workspace:*",
+    "@turboschema/zod": "workspace:*",
+    "@turboschema/valibot": "workspace:*",
+    "@turboschema/arktype": "workspace:*",
+    "@turboschema/effect": "workspace:*",
+    "@turboschema/yup": "workspace:*",
+    "@turboschema/typia": "workspace:*",
     "esbuild": "^0.27.0",
     "typescript": "^5.0.0"
-  },
-  "peerDependencies": {
-    "@turboschema/zod": "^0.1.0",
-    "@turboschema/valibot": "^0.1.0",
-    "@turboschema/arktype": "^0.1.0",
-    "@turboschema/effect": "^0.1.0",
-    "@turboschema/yup": "^0.1.0",
-    "@turboschema/typia": "^0.1.0"
-  },
-  "peerDependenciesMeta": {
-    "@turboschema/zod": {
-      "optional": true
-    },
-    "@turboschema/valibot": {
-      "optional": true
-    },
-    "@turboschema/arktype": {
-      "optional": true
-    },
-    "@turboschema/effect": {
-      "optional": true
-    },
-    "@turboschema/yup": {
-      "optional": true
-    },
-    "@turboschema/typia": {
-      "optional": true
-    }
   }
 }

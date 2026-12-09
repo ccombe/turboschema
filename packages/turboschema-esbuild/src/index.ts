@@ -72,5 +72,6 @@ export function turboschemaEsbuild(options: TurboSchemaEsbuildOptions = {}): Plu
   };
 }
 
+export const turboschema = turboschemaEsbuild;
 export const zodOptEsbuild = turboschemaEsbuild;
 export default turboschemaEsbuild;

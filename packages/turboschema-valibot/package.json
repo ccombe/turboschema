@@ -1,6 +1,6 @@
 {
   "name": "@turboschema/valibot",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Valibot v1 frontend for turboschema — dev/test Valibot wrapper + AOT extractor",
   "type": "module",
   "license": "MIT",
@@ -39,5 +39,10 @@
   },
   "peerDependencies": {
     "valibot": "^1.0.0"
+  },
+  "peerDependenciesMeta": {
+    "valibot": {
+      "optional": true
+    }
   }
 }

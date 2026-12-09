@@ -24,13 +24,14 @@ A drop-in, bundle-time optimizing parser for Zod, Valibot, ArkType, Effect Schem
 ## 1-line setup
 
 ```bash
-bun add -D turboschema
+bun add -D @turboschema/vite
+# also available: @turboschema/esbuild, @turboschema/bun, @turboschema/rollup
 ```
 
 ```ts
-// vite.config.ts — also works via turboschema/esbuild, turboschema/bun, turboschema/rollup
+// vite.config.ts
 import { defineConfig } from "vite";
-import { turboschema } from "turboschema/vite";
+import { turboschema } from "@turboschema/vite";
 
 export default defineConfig({
   plugins: [turboschema()],
@@ -115,7 +116,7 @@ If you also want AOT `JSON.parse + validate` or specialized `JSON.stringify` (~7
 
 ```ts
 import * as z from "zod";
-import { compileJson, compileStringify } from "turboschema/zod"; // also valibot, arktype, effect, yup
+import { compileJson, compileStringify } from "@turboschema/zod"; // also @turboschema/{valibot,arktype,effect,yup}
 
 const Event = z.strictObject({ id: z.uuid(), count: z.int32().min(0) });
 
@@ -134,12 +135,10 @@ export const stringifyEvent = compileStringify(Event);
 
 | Package | Role |
 | --- | --- |
-| `turboschema` | All-in-one install (`turboschema/{vite,esbuild,bun,rollup,runtime,zod,valibot,arktype,effect,yup,typia}` + CLI) |
-| `@turboschema/vite` | Vite plugin (`apply: "build"` by default) |
-| `@turboschema/esbuild` | esbuild plugin |
-| `@turboschema/bun` | `Bun.build` plugin |
-| `@turboschema/rollup` | Rollup / Rolldown plugin |
-| `@turboschema/cli` | `turboschema build` CLI for plain Wrangler builds |
+| `@turboschema/vite` | Drop-in Vite plugin (`apply: "build"` by default; batteries included for all 6 libraries) |
+| `@turboschema/esbuild` | Drop-in esbuild plugin (batteries included for all 6 libraries) |
+| `@turboschema/bun` | Drop-in `Bun.build` plugin (batteries included for all 6 libraries) |
+| `@turboschema/rollup` | Drop-in Rollup / Rolldown plugin (batteries included for all 6 libraries) |
 | `@turboschema/zod` | Zod v4 frontend & optional `compileJson` / `compileStringify` helpers |
 | `@turboschema/valibot` | Valibot v1 frontend & optional `compileJson` / `compileStringify` helpers |
 | `@turboschema/arktype` | ArkType v3 frontend & optional `compileJson` / `compileStringify` helpers |

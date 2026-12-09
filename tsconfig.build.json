@@ -42,12 +42,6 @@
     },
     {
       "path": "./packages/turboschema-bun"
-    },
-    {
-      "path": "./packages/turboschema-cli"
-    },
-    {
-      "path": "./packages/turboschema"
     }
   ]
 }

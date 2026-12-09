@@ -21,8 +21,8 @@ describe("turboschema.leostera.dev worker", () => {
     expect(res.headers.get("x-content-type-options")).toBe("nosniff");
     const body = await res.text();
     expect(body).toBe(onboarding);
-    expect(body).toContain("bun add -D turboschema");
-    expect(body).toContain("turboschema/vite");
+    expect(body).toContain("bun add -D @turboschema/vite");
+    expect(body).toContain("@turboschema/vite");
     expect(body).toContain('optimize: "balanced"');
   });
 

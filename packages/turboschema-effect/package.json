@@ -1,6 +1,6 @@
 {
   "name": "@turboschema/effect",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Effect Schema (v3) frontend for turboschema — dev/test Effect wrapper + AOT extractor",
   "type": "module",
   "license": "MIT",
@@ -39,5 +39,10 @@
   },
   "peerDependencies": {
     "effect": "^3.10.0"
+  },
+  "peerDependenciesMeta": {
+    "effect": {
+      "optional": true
+    }
   }
 }

@@ -31,8 +31,6 @@ const PACKAGES_IN_ORDER = [
   "turboschema-esbuild",
   "turboschema-rollup",
   "turboschema-bun",
-  "turboschema-cli",
-  "turboschema",
 ] as const;
 
 function runCapture(
@@ -57,7 +55,7 @@ function isAlreadyPublished(name: string, version: string): boolean {
 }
 
 // 1. Clean & compile all 16 packages with plain tsc -b
-console.log("[turboschema] compiling all 16 packages via tsc -b...");
+console.log("[turboschema] compiling all 14 packages via tsc -b...");
 const buildRes = runCapture(
   [join(REPO_ROOT, "node_modules/.bin/tsc"), "-b", "tsconfig.build.json"],
   REPO_ROOT,
@@ -112,4 +110,4 @@ for (const { pkgDir, name, version } of manifests) {
   }
 }
 
-console.log(`[turboschema] ${dryRun ? "dry-run complete" : "published all 16 packages"}!`);
+console.log(`[turboschema] ${dryRun ? "dry-run complete" : "published all 14 packages"}!`);

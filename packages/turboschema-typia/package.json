@@ -1,6 +1,6 @@
 {
   "name": "@turboschema/typia",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Typia-compatible TypeScript-type frontend for turboschema — zero ts-patch AOT validation & fast JSON stringify",
   "type": "module",
   "license": "MIT",
@@ -39,5 +39,10 @@
   },
   "peerDependencies": {
     "typescript": ">=5.0.0"
+  },
+  "peerDependenciesMeta": {
+    "typescript": {
+      "optional": true
+    }
   }
 }

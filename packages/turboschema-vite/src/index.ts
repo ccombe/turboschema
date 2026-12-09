@@ -66,5 +66,6 @@ export function turboschema(options: TurboSchemaViteOptions = {}): Plugin {
   };
 }
 
+export const turboschemaVite = turboschema;
 export const zodOpt = turboschema;
 export default turboschema;

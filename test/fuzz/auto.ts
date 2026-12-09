@@ -258,7 +258,7 @@ import type { ZodType } from "zod";
 import type { BaseSchema } from "valibot";
 import { Base, Extended } from "./shared-zod";
 import { VbInner, VbOuter } from "./shared-vb";
-import { compileStringify } from "turboschema/zod";
+import { compileStringify } from "@turboschema/zod";
 
 const Picked = Base.pick({ id: true });
 const Alias = Extended;
@@ -485,7 +485,7 @@ export const BaseZ = z.strictObject({ id: z.int32().min(0), tag: z.enum(["a", "b
       }
 
       if (cfg.useExplicitMacro) {
-        lines.push(`import { compile as cZod } from "turboschema/zod";`);
+        lines.push(`import { compile as cZod } from "@turboschema/zod";`);
       }
 
       if (cfg.vbImport === "star") {

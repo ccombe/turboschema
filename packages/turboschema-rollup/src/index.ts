@@ -63,5 +63,6 @@ export function turboschemaRollup(options: TurboSchemaRollupOptions = {}): Rollu
   };
 }
 
+export const turboschema = turboschemaRollup;
 export const zodOptRollup = turboschemaRollup;
 export default turboschemaRollup;

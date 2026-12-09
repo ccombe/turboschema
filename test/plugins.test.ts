@@ -6,7 +6,6 @@ import { pathToFileURL } from "node:url";
 import * as esbuild from "esbuild";
 import { build as viteBuild } from "vite";
 import { turboschemaBun as zodOptBun } from "@turboschema/bun";
-import { runBuild } from "@turboschema/cli";
 import { turboschemaEsbuild as zodOptEsbuild } from "@turboschema/esbuild";
 import { turboschemaRollup as zodOptRollup } from "@turboschema/rollup";
 import { turboschema as zodOpt } from "@turboschema/vite";
@@ -283,10 +282,9 @@ describe("zod-opt build plugins — end-to-end Durable Object bundling", () => {
     }
   });
 
-  test("Rollup/Rolldown plugin (@zod-opt/rollup) + CLI (@zod-opt/cli) produce clean bundles", async () => {
+  test("Rollup/Rolldown plugin (@turboschema/rollup) produces clean bundles", async () => {
     const { dir, entry } = await createDoFixture();
     try {
-      // 1. Verify @zod-opt/rollup works directly inside Vite 8 / Rolldown
       const rollupOut = await viteBuild({
         root: dir,
         logLevel: "silent",
@@ -309,24 +307,6 @@ describe("zod-opt build plugins — end-to-end Durable Object bundling", () => {
       const chunk = first.output.find((item) => item.type === "chunk");
       if (!chunk || chunk.type !== "chunk") throw new Error("expected JS chunk");
       assertCleanProdBundle(chunk.code);
-
-      // 2. Verify @zod-opt/cli runBuild produces a clean minified bundle
-      const cliOutfile = join(dir, "dist-cli/worker.mjs");
-      const built = await runBuild({
-        entry,
-        outfile: cliOutfile,
-        minify: true,
-        externals: ["cloudflare:workers"],
-        runtimeSpecifier: RUNTIME_ENTRY,
-        alias: {
-          "@turboschema/zod": PACKAGE_ENTRY,
-          "@turboschema/zod/runtime": RUNTIME_ENTRY,
-        },
-      });
-      expect(built.bytes).toBeGreaterThan(200);
-      expect(built.bytes).toBeLessThan(15_000);
-      const cliCode = await Bun.file(cliOutfile).text();
-      assertCleanProdBundle(cliCode);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

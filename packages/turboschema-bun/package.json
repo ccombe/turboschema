@@ -1,7 +1,7 @@
 {
   "name": "@turboschema/bun",
-  "version": "0.1.0",
-  "description": "Bun.build plugin for turboschema AOT schema compilation",
+  "version": "0.1.1",
+  "description": "Drop-in Bun.build plugin for turboschema — AOT optimizing compiler for Zod, Valibot, ArkType, Effect, Yup & Typia",
   "type": "module",
   "license": "MIT",
   "homepage": "https://turboschema.leostera.dev",
@@ -13,6 +13,16 @@
   "publishConfig": {
     "access": "public"
   },
+  "keywords": [
+    "turboschema",
+    "bun",
+    "zod",
+    "valibot",
+    "arktype",
+    "effect",
+    "yup",
+    "typia"
+  ],
   "files": [
     "dist",
     "README.md"
