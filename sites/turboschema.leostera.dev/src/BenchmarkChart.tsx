@@ -30,8 +30,10 @@ export function BenchmarkChart({
       <figcaption>
         <h2>
           <a href={lib.url}>{lib.name}</a>
+          <span className="arrow" aria-hidden="true">→</span>
+          <span>turboschema</span>
         </h2>
-        <span>12-schema Worker + DO app · workerd V8</span>
+        <span>workerd V8 · 12 schemas</span>
       </figcaption>
 
       {METRIC_GROUPS.map((group) => (
@@ -71,8 +73,8 @@ export function BenchmarkChart({
                   </div>
                   <span>{formatValue(nativeVal, row.unit)}</span>
                 </div>
-                <div className="bar-row">
-                  <code>+ turbo</code>
+                <div className="bar-row bar-row-turbo">
+                  <code>turbo</code>
                   <div className="bar-track">
                     <div className="bar turbo" style={{ width: `${turboPct}%` }} />
                   </div>

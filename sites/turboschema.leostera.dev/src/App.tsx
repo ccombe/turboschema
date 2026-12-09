@@ -90,52 +90,80 @@ export default function App() {
       </a>
       <main>
         <section className="hero" aria-labelledby="title">
-          <div className="turbo-mark">
-            <TurboMark />
+          <div className="brand-lockup">
+            <div className="turbo-mark">
+              <TurboMark />
+            </div>
+            <h1 id="title" className="title-zap">
+              <span className="title-text">turboschema</span>
+              <svg className="title-spark spark-1" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path
+                  d="M8 0c.8 4.4 2.2 5.8 6.6 6.6-4.4.8-5.8 2.2-6.6 6.6-.8-4.4-2.2-5.8-6.6-6.6C5.8 5.8 7.2 4.4 8 0Z"
+                  fill="#f5c946"
+                  stroke="#7a5310"
+                  strokeWidth="1"
+                  strokeLinejoin="round"
+                />
+              </svg>
+              <svg className="title-spark spark-2" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path
+                  d="M8 0c.8 4.4 2.2 5.8 6.6 6.6-4.4.8-5.8 2.2-6.6 6.6-.8-4.4-2.2-5.8-6.6-6.6C5.8 5.8 7.2 4.4 8 0Z"
+                  fill="#ffe68a"
+                  stroke="#7a5310"
+                  strokeWidth="1"
+                  strokeLinejoin="round"
+                />
+              </svg>
+              <svg className="title-spark spark-3" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path
+                  d="M8 0c.8 4.4 2.2 5.8 6.6 6.6-4.4.8-5.8 2.2-6.6 6.6-.8-4.4-2.2-5.8-6.6-6.6C5.8 5.8 7.2 4.4 8 0Z"
+                  fill="#f5c946"
+                  stroke="#7a5310"
+                  strokeWidth="1"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </h1>
           </div>
-          <h1 id="title" className="title-zap">
-            <span className="title-text">turboschema</span>
-            <svg className="title-spark spark-1" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path
-                d="M8 0c.8 4.4 2.2 5.8 6.6 6.6-4.4.8-5.8 2.2-6.6 6.6-.8-4.4-2.2-5.8-6.6-6.6C5.8 5.8 7.2 4.4 8 0Z"
-                fill="#f5c946"
-                stroke="#7a5310"
-                strokeWidth="1"
-                strokeLinejoin="round"
-              />
-            </svg>
-            <svg className="title-spark spark-2" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path
-                d="M8 0c.8 4.4 2.2 5.8 6.6 6.6-4.4.8-5.8 2.2-6.6 6.6-.8-4.4-2.2-5.8-6.6-6.6C5.8 5.8 7.2 4.4 8 0Z"
-                fill="#ffe68a"
-                stroke="#7a5310"
-                strokeWidth="1"
-                strokeLinejoin="round"
-              />
-            </svg>
-            <svg className="title-spark spark-3" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path
-                d="M8 0c.8 4.4 2.2 5.8 6.6 6.6-4.4.8-5.8 2.2-6.6 6.6-.8-4.4-2.2-5.8-6.6-6.6C5.8 5.8 7.2 4.4 8 0Z"
-                fill="#f5c946"
-                stroke="#7a5310"
-                strokeWidth="1"
-                strokeLinejoin="round"
-              />
-            </svg>
-          </h1>
+
           <p className="tagline">Drop-in optimising compiler for your existing schemas &amp; parsers</p>
+
+          <div className="hero-stats" aria-label="Headline improvements">
+            <div className="hero-stat">
+              <span className="hero-stat-num">22×</span>
+              <span className="hero-stat-label">smaller code</span>
+            </div>
+            <div className="hero-stat">
+              <span className="hero-stat-num">45×</span>
+              <span className="hero-stat-label">faster parsing</span>
+            </div>
+            <div className="hero-stat">
+              <span className="hero-stat-num">52×</span>
+              <span className="hero-stat-label">less memory</span>
+            </div>
+          </div>
+
           <p className="description">
-            With turboschema you can optimise your existing schemas at bundle-time, shipping up to
-            22× smaller schema code, that validates up to 45× faster, using up to 52× less memory —
-            without sacrificing great errors during development or testing.
+            Optimise your schemas at bundle-time with zero <code>eval</code> and zero runtime
+            library in production — while keeping full native errors in dev &amp; test.
           </p>
-          <div className="onboard-action">
+
+          <div className="hero-actions">
+            <button
+              type="button"
+              className="install-pill"
+              title="Copy the install command"
+              onClick={() => copyAndSay(activeInstallCommand, "install")}
+            >
+              <span className="install-prompt" aria-hidden="true">$</span>
+              <code>{activeInstallCommand}</code>
+            </button>
             <button
               type="button"
               className="onboard"
               onClick={() => copyAndSay(onboardPrompt, "prompt")}
             >
-              <span>Onboard your agent to turboschema</span>
+              <span>Onboard your agent</span>
               <AgentMarks />
             </button>
             <p className={copy === "ready" ? "sr-only" : "copy-toast"} role="status">
@@ -150,17 +178,6 @@ export default function App() {
                       : ""}
             </p>
           </div>
-          <p className="install">
-            or install it yourself:{" "}
-            <button
-              type="button"
-              className="install-command"
-              title="Copy the install command"
-              onClick={() => copyAndSay(activeInstallCommand, "install")}
-            >
-              <code>{activeInstallCommand}</code>
-            </button>
-          </p>
         </section>
 
         <section className="benchmarks" aria-label="Cloudflare workerd V8 benchmarks">
