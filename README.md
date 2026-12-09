@@ -34,8 +34,8 @@ import { turboschema } from "@turboschema/vite";
 
 export default defineConfig({
   plugins: [
+    // Auto-detects Zod, Valibot, ArkType, Effect, Yup & Typia automatically
     // optimize: "balanced" (default) | "size" (smallest bundle) | "speed" (max throughput)
-    // frontends: optionally restrict to specific libraries, e.g. ["valibot"]
     turboschema(),
   ],
 });

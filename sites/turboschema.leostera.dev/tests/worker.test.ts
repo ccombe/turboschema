@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import {
+  BUNDLER_META,
+  BUNDLER_ORDER,
   formatConfigSnippet,
+  formatInstallCommand,
   formatRatio,
   formatValue,
   LIBRARY_BENCHMARKS,
@@ -42,7 +45,6 @@ describe("turboschema.leostera.dev worker", () => {
       const lib = LIBRARY_BENCHMARKS[libId];
       for (const opt of OPTIMIZE_ORDER) {
         const sample = lib.turbo[opt];
-        expect(formatConfigSnippet(libId, opt)).toContain(libId);
         for (const group of METRIC_GROUPS) {
           for (const row of group.rows) {
             const val = sample[row.field];
@@ -61,6 +63,17 @@ describe("turboschema.leostera.dev worker", () => {
           }
         }
       }
+    }
+
+    for (const bundler of BUNDLER_ORDER) {
+      expect(formatInstallCommand(bundler)).toBe(`bun add -D ${BUNDLER_META[bundler].pkg}`);
+      expect(formatConfigSnippet(bundler, "balanced")).toBe(`${BUNDLER_META[bundler].fnName}()`);
+      expect(formatConfigSnippet(bundler, "size")).toBe(
+        `${BUNDLER_META[bundler].fnName}({ optimize: "size" })`,
+      );
+      expect(formatConfigSnippet(bundler, "speed")).toBe(
+        `${BUNDLER_META[bundler].fnName}({ optimize: "speed" })`,
+      );
     }
 
     const valibot = LIBRARY_BENCHMARKS.valibot;

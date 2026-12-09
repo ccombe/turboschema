@@ -1,24 +1,29 @@
 import {
+  BUNDLER_META,
   formatConfigSnippet,
   formatRatio,
   formatValue,
   METRIC_GROUPS,
+  type BundlerId,
   type LibraryBenchmark,
   type OptimizeKey,
 } from "./benchmarks";
 
 export function BenchmarkChart({
+  bundler,
   lib,
   optimize,
   onCopyConfig,
 }: {
+  bundler: BundlerId;
   lib: LibraryBenchmark;
   optimize: OptimizeKey;
   onCopyConfig: (snippet: string) => void;
 }) {
   const native = lib.native;
   const turbo = lib.turbo[optimize];
-  const snippet = formatConfigSnippet(lib.id, optimize);
+  const bundlerMeta = BUNDLER_META[bundler];
+  const snippet = formatConfigSnippet(bundler, optimize);
 
   return (
     <figure className="bench-chart">
@@ -87,7 +92,7 @@ export function BenchmarkChart({
       )}
 
       <div className="config-bar">
-        <span className="config-label">vite.config.ts</span>
+        <span className="config-label">{bundlerMeta.configFile}</span>
         <button
           type="button"
           className="config-snippet"

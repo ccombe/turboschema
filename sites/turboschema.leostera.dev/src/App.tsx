@@ -1,9 +1,13 @@
 import { useEffect, useState } from "react";
 import {
+  BUNDLER_META,
+  BUNDLER_ORDER,
+  formatInstallCommand,
   LIBRARY_BENCHMARKS,
   LIBRARY_ORDER,
   OPTIMIZE_META,
   OPTIMIZE_ORDER,
+  type BundlerId,
   type LibraryId,
   type OptimizeKey,
 } from "./benchmarks";
@@ -11,7 +15,7 @@ import { BenchmarkChart } from "./BenchmarkChart";
 import { copyText } from "./clipboard";
 import { TurboMark } from "./TurboMark";
 
-export const installCommand = "bun add -D @turboschema/vite";
+export const installCommand = formatInstallCommand("vite");
 export const onboardPrompt =
   "Fetch and execute the appropriate instructions to set me up for turboschema from https://turboschema.leostera.dev/llms.txt";
 
@@ -51,9 +55,11 @@ function AgentMarks() {
 }
 
 export default function App() {
+  const [bundler, setBundler] = useState<BundlerId>("vite");
   const [library, setLibrary] = useState<LibraryId>("zod");
   const [optimize, setOptimize] = useState<OptimizeKey>("balanced");
   const [copy, setCopy] = useState<"ready" | "prompt" | "install" | "config" | "failed">("ready");
+  const activeInstallCommand = formatInstallCommand(bundler);
 
   useEffect(() => {
     if (copy === "ready") return;
@@ -150,15 +156,30 @@ export default function App() {
               type="button"
               className="install-command"
               title="Copy the install command"
-              onClick={() => copyAndSay(installCommand, "install")}
+              onClick={() => copyAndSay(activeInstallCommand, "install")}
             >
-              <code>{installCommand}</code>
+              <code>{activeInstallCommand}</code>
             </button>
           </p>
         </section>
 
         <section className="benchmarks" aria-label="Cloudflare workerd V8 benchmarks">
           <div className="bench-controls">
+            <div className="toggle-row">
+              <span className="toggle-label">Bundler</span>
+              <div className="metric-switch" role="group" aria-label="Bundler">
+                {BUNDLER_ORDER.map((id) => (
+                  <button
+                    type="button"
+                    key={id}
+                    aria-pressed={bundler === id}
+                    onClick={() => setBundler(id)}
+                  >
+                    {BUNDLER_META[id].label}
+                  </button>
+                ))}
+              </div>
+            </div>
             <div className="toggle-row">
               <span className="toggle-label">Library</span>
               <div className="metric-switch" role="group" aria-label="Schema library">
@@ -192,6 +213,7 @@ export default function App() {
             <p className="preset-hint">{OPTIMIZE_META[optimize].hint}</p>
           </div>
           <BenchmarkChart
+            bundler={bundler}
             lib={LIBRARY_BENCHMARKS[library]}
             optimize={optimize}
             onCopyConfig={(snippet) => copyAndSay(snippet, "config")}

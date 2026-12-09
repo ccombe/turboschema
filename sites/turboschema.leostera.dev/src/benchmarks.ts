@@ -2,6 +2,48 @@ import libraries from "./libraries.json";
 
 export type LibraryId = keyof typeof libraries;
 export type OptimizeKey = "balanced" | "size" | "speed";
+export type BundlerId = "vite" | "esbuild" | "bun" | "rollup";
+
+export interface BundlerMeta {
+  readonly id: BundlerId;
+  readonly label: string;
+  readonly pkg: string;
+  readonly configFile: string;
+  readonly fnName: string;
+}
+
+export const BUNDLER_ORDER: readonly BundlerId[] = ["vite", "esbuild", "bun", "rollup"];
+
+export const BUNDLER_META: Readonly<Record<BundlerId, BundlerMeta>> = {
+  vite: {
+    id: "vite",
+    label: "Vite",
+    pkg: "@turboschema/vite",
+    configFile: "vite.config.ts",
+    fnName: "turboschema",
+  },
+  esbuild: {
+    id: "esbuild",
+    label: "esbuild",
+    pkg: "@turboschema/esbuild",
+    configFile: "esbuild.config.ts",
+    fnName: "turboschemaEsbuild",
+  },
+  bun: {
+    id: "bun",
+    label: "Bun",
+    pkg: "@turboschema/bun",
+    configFile: "build.ts",
+    fnName: "turboschemaBun",
+  },
+  rollup: {
+    id: "rollup",
+    label: "Rollup",
+    pkg: "@turboschema/rollup",
+    configFile: "rollup.config.ts",
+    fnName: "turboschemaRollup",
+  },
+};
 export type MetricUnit = "kb" | "ns" | "ms";
 export type MetricVerb = "smaller" | "faster" | "less";
 
@@ -372,9 +414,14 @@ export const METRIC_GROUPS: readonly MetricGroupSpec[] = [
   },
 ];
 
-export function formatConfigSnippet(lib: LibraryId, opt: OptimizeKey): string {
-  if (opt === "balanced") return `turboschema({ frontends: ["${lib}"] })`;
-  return `turboschema({ frontends: ["${lib}"], optimize: "${opt}" })`;
+export function formatInstallCommand(bundler: BundlerId): string {
+  return `bun add -D ${BUNDLER_META[bundler].pkg}`;
+}
+
+export function formatConfigSnippet(bundler: BundlerId, opt: OptimizeKey): string {
+  const fn = BUNDLER_META[bundler].fnName;
+  if (opt === "balanced") return `${fn}()`;
+  return `${fn}({ optimize: "${opt}" })`;
 }
 
 export function formatValue(value: number, unit: MetricUnit): string {

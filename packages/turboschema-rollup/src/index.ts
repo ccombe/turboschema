@@ -13,6 +13,7 @@ export type ZodOptRollupOptions = TurboSchemaRollupOptions;
 
 export interface RollupCompatiblePlugin {
   readonly name: string;
+  readonly enforce: "pre";
   resolveId(id: string): string | null;
   load(id: string): string | null;
   transform(code: string, id: string): Promise<{ code: string; map: null } | null>;
@@ -27,6 +28,7 @@ export function turboschemaRollup(options: TurboSchemaRollupOptions = {}): Rollu
 
   return {
     name: "turboschema",
+    enforce: "pre",
 
     resolveId(id: string): string | null {
       if (id.startsWith(VIRTUAL_PREFIX)) {
