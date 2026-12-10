@@ -156,7 +156,7 @@ export const stringifyEvent = compileStringify(Event);
 bun install
 bun run check          # TypeScript typecheck
 bun run lint           # semguard architectural rules
-spock test specs/      # formal model checks
+bun run specs          # formal model checks with pinned Spock 0.15.0
 bun test               # unit, oracle, AST fuzzer, auto-mode & bundler E2E tests
 bun run bench:workerd  # native workerd benchmark across all 6 frontends
 ```
