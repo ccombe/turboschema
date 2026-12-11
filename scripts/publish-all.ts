@@ -32,6 +32,7 @@ const PACKAGES_IN_ORDER = [
   "turboschema-rollup",
   "turboschema-bun",
   "turboschema-aws",
+  "turboschema-vercel",
 ] as const;
 
 function runCapture(
@@ -55,8 +56,8 @@ function isAlreadyPublished(name: string, version: string): boolean {
   return res.exitCode === 0 && res.stdout.trim() === version;
 }
 
-// 1. Clean & compile all 15 packages with plain tsc -b
-console.log("[turboschema] compiling all 15 packages via tsc -b...");
+// 1. Clean & compile all 16 packages with plain tsc -b
+console.log("[turboschema] compiling all 16 packages via tsc -b...");
 const buildRes = runCapture(
   [join(REPO_ROOT, "node_modules/.bin/tsc"), "-b", "tsconfig.build.json"],
   REPO_ROOT,
@@ -111,4 +112,4 @@ for (const { pkgDir, name, version } of manifests) {
   }
 }
 
-console.log(`[turboschema] ${dryRun ? "dry-run complete" : "published all 15 packages"}!`);
+console.log(`[turboschema] ${dryRun ? "dry-run complete" : "published all 16 packages"}!`);

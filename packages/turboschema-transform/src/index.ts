@@ -7,8 +7,8 @@
  *     respecting lexical shadowing.
  *  2. For each call site, compute the minimal transitive AST dependency slice needed
  *     to evaluate the schema argument — so files importing `cloudflare:workers`,
- *     DurableObject classes, or AWS Lambda SDK clients never fail during build-time
- *     evaluation.
+ *     DurableObject classes, AWS Lambda SDK clients, or Vercel / Next.js platform
+ *     imports never fail during build-time evaluation.
  *  3. Bundle the tiny slice via esbuild to a temp .mjs file and dynamically import it
  *     in Node/Bun to obtain the live Zod v4 schema object.
  *  4. Compile the schema via compileSchemaToCode() into a zero-eval, zero-zod module.
@@ -491,8 +491,8 @@ function indexTopLevelBindings(sf: ts.SourceFile): Map<string, TopLevelBinding> 
 
 /**
  * Extracts a minimal self-contained TypeScript slice that evaluates `argNode`,
- * excluding unrelated Durable Object classes or runtime imports like `cloudflare:workers`
- * and `@aws-sdk/*`.
+ * excluding unrelated Durable Object classes or runtime imports like `cloudflare:workers`,
+ * `@aws-sdk/*`, and `next/server`.
  */
 function buildEvaluationSlice(
   sf: ts.SourceFile,
@@ -621,12 +621,16 @@ const CLOUDFLARE_STUB_PLUGIN = {
 };
 
 /**
- * Specifiers that show up beside a Lambda handler and must not be executed while
- * the schema slice is imported. Constructors succeed so `new S3Client({})` at
- * module scope is inert; calling one still fails the build.
+ * Specifiers that show up beside a Lambda or Vercel handler and must not be
+ * executed while the schema slice is imported. Constructors succeed so
+ * `new S3Client({})` or `new NextRequest(url)` at module scope is inert;
+ * calling one still fails the build.
+ *
+ * Vercel Functions (Node.js and Fluid) are the Lambda equivalent. Vercel Edge
+ * Functions share the Fetch handler and the same platform imports.
  */
-const AWS_PLATFORM_FILTER =
-  /^(?:@aws-sdk\/|aws-sdk(?:$|\/)|@aws-lambda-powertools\/|aws-lambda(?:$|\/))/;
+const PLATFORM_STUB_FILTER =
+  /^(?:@aws-sdk\/|aws-sdk(?:$|\/)|@aws-lambda-powertools\/|aws-lambda(?:$|\/)|@vercel\/(?:functions|edge|oidc|kv|postgres|blob|og)(?:$|\/)|next\/(?:server|headers|cache|navigation|og)(?:$|\/))/;
 
 interface PlatformImportShape {
   readonly exportNames: ReadonlyArray<string>;
@@ -741,7 +745,7 @@ const PLATFORM_STUB_PLUGIN = {
       },
     ) => void;
   }) {
-    build.onResolve({ filter: AWS_PLATFORM_FILTER }, (args) => ({
+    build.onResolve({ filter: PLATFORM_STUB_FILTER }, (args) => ({
       path: args.path,
       namespace: "turboschema-platform-stub",
       pluginData: { importer: args.importer },

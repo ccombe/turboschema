@@ -17,6 +17,7 @@
         "@turboschema/transform": "workspace:*",
         "@turboschema/typia": "workspace:*",
         "@turboschema/valibot": "workspace:*",
+        "@turboschema/vercel": "workspace:*",
         "@turboschema/vite": "workspace:*",
         "@turboschema/yup": "workspace:*",
         "@turboschema/zod": "workspace:*",
@@ -152,6 +153,13 @@
       "optionalPeers": [
         "valibot",
       ],
+    },
+    "packages/turboschema-vercel": {
+      "name": "@turboschema/vercel",
+      "version": "0.3.0",
+      "dependencies": {
+        "@turboschema/runtime": "workspace:*",
+      },
     },
     "packages/turboschema-vite": {
       "name": "@turboschema/vite",
@@ -318,6 +326,8 @@
     "@turboschema/typia": ["@turboschema/typia@workspace:packages/turboschema-typia"],
 
     "@turboschema/valibot": ["@turboschema/valibot@workspace:packages/turboschema-valibot"],
+
+    "@turboschema/vercel": ["@turboschema/vercel@workspace:packages/turboschema-vercel"],
 
     "@turboschema/vite": ["@turboschema/vite@workspace:packages/turboschema-vite"],
 
